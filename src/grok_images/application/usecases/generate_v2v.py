@@ -36,8 +36,8 @@ class GenerateV2VUseCase:
         self,
         client: V2VClient,
         *,
-        poll_interval_seconds: float = 2.0,
-        poll_max_attempts: int = 30,
+        poll_interval_seconds: float = 5.0,
+        poll_max_attempts: int = 180,
         poll_error_retry_limit: int = 3,
     ) -> None:
         self._client = client
@@ -75,7 +75,9 @@ class GenerateV2VUseCase:
         trace_id = current_context.get("trace_id")
         if not isinstance(trace_id, str) or not trace_id:
             trace_id = uuid.uuid4().hex
-        base_tokens = structlog.contextvars.bind_contextvars(mode="v2v", trace_id=trace_id)
+        base_tokens = structlog.contextvars.bind_contextvars(
+            mode="v2v", trace_id=trace_id
+        )
         request_tokens: dict[str, object] | None = None
         job_tokens: dict[str, object] | None = None
         try:
@@ -86,7 +88,9 @@ class GenerateV2VUseCase:
                     request_id=result.request_id
                 )
             if result.job_id is not None:
-                job_tokens = structlog.contextvars.bind_contextvars(job_id=result.job_id)
+                job_tokens = structlog.contextvars.bind_contextvars(
+                    job_id=result.job_id
+                )
             result = self._poll_until_video_ready(result)
             if result.request_id is not None:
                 if request_tokens is not None:
@@ -97,10 +101,14 @@ class GenerateV2VUseCase:
             if result.job_id is not None:
                 if job_tokens is not None:
                     structlog.contextvars.reset_contextvars(**job_tokens)
-                job_tokens = structlog.contextvars.bind_contextvars(job_id=result.job_id)
+                job_tokens = structlog.contextvars.bind_contextvars(
+                    job_id=result.job_id
+                )
             result_status = (result.status or "").lower()
             if result.video_url or result_status in {"done", "completed", "succeeded"}:
-                logger.info("v2v 編集が成功した", extra={"request_id": result.request_id})
+                logger.info(
+                    "v2v 編集が成功した", extra={"request_id": result.request_id}
+                )
             else:
                 logger.warning(
                     "v2v 編集が完了しなかった",

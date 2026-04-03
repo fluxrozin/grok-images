@@ -25,10 +25,14 @@ class Settings(BaseSettings):
         alias="XAI_I2V_STATUS_PATH_TEMPLATE",
     )
     xai_i2v_poll_interval_seconds: float = Field(
-        default=2.0, alias="XAI_I2V_POLL_INTERVAL_SECONDS"
+        default=5.0,
+        alias="XAI_I2V_POLL_INTERVAL_SECONDS",
+        description="動画ジョブの状態取得間隔（秒）。公式例は数秒間隔が推奨される",
     )
     xai_i2v_poll_max_attempts: int = Field(
-        default=30, alias="XAI_I2V_POLL_MAX_ATTEMPTS"
+        default=180,
+        alias="XAI_I2V_POLL_MAX_ATTEMPTS",
+        description="動画ポーリングの最大試行回数。既定は間隔5秒×180回で約15分",
     )
     xai_i2v_poll_error_retry_limit: int = Field(
         default=8, alias="XAI_I2V_POLL_ERROR_RETRY_LIMIT"

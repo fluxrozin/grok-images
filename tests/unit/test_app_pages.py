@@ -96,8 +96,8 @@ def test_create_app_wires_dependencies(mocker: MockerFixture) -> None:
     mock_build_page = mocker.patch.object(
         app, "build_main_page", return_value=built_page
     )
-    mocker.patch.object(app.settings, "xai_i2v_poll_interval_seconds", 2.0)
-    mocker.patch.object(app.settings, "xai_i2v_poll_max_attempts", 30)
+    mocker.patch.object(app.settings, "xai_i2v_poll_interval_seconds", 5.0)
+    mocker.patch.object(app.settings, "xai_i2v_poll_max_attempts", 180)
 
     result = app.create_app()
 
