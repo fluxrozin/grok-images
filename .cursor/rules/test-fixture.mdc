@@ -1,0 +1,138 @@
+---
+description: conftest.py / fixture 設計の規約
+globs: tests/**/*.py
+alwaysApply: false
+---
+
+# conftest.py / fixture 設計規約
+
+## conftest.py の配置方針
+
+テスト共通の fixture は適切なスコープの `conftest.py` に配置すること。
+
+```
+tests/
+├── conftest.py              # 全テスト共通（DB 接続モック、共通ヘルパー等）
+├── unit/
+│   ├── conftest.py          # ユニットテスト共通
+│   └── test_*.py
+└── integration/
+    ├── conftest.py          # 結合テスト共通（実 DB 接続等）
+    └── test_*.py
+```
+
+### 配置の判断基準
+
+| 利用範囲 | 配置先 |
+| --- | --- |
+| 全テストで共通 | `tests/conftest.py` |
+| ユニットテストのみ | `tests/unit/conftest.py` |
+| 結合テストのみ | `tests/integration/conftest.py` |
+| 特定テストファイルのみ | そのファイル内に直接定義 |
+
+## fixture の設計原則
+
+### 型ヒントを必ず付けること
+
+```python
+import pytest
+from unittest.mock import MagicMock
+
+@pytest.fixture
+def mock_db_connection() -> MagicMock:
+    """テスト用の DB 接続モック."""
+    conn = MagicMock()
+    conn.closed = False
+    return conn
+```
+
+### スコープは最小限にすること
+
+- デフォルト（`scope="function"`）を基本とする
+- `scope="session"` や `scope="module"` は、生成コストが高く状態を持たないリソースに限定する
+- テスト間で状態を共有しないこと（`-n auto` による並列実行との互換性のため）
+
+```python
+# ✅ function スコープ（デフォルト）— 各テストで独立
+@pytest.fixture
+def sample_race() -> RaceInfo:
+    """テスト用のレースデータ."""
+    return RaceInfoFactory.build()
+
+# ✅ session スコープ — 不変の設定値など
+@pytest.fixture(scope="session")
+def test_config() -> dict[str, str]:
+    """テスト用の設定値."""
+    return {"db_host": "localhost", "db_port": "5432"}
+```
+
+### fixture 名は具体的にすること
+
+```python
+# ❌ 曖昧
+@pytest.fixture
+def data() -> RaceInfo: ...
+
+# ❌ 曖昧
+@pytest.fixture
+def mock() -> MagicMock: ...
+
+# ✅ 具体的
+@pytest.fixture
+def sample_race_info() -> RaceInfo: ...
+
+# ✅ 具体的
+@pytest.fixture
+def mock_llm_client() -> MagicMock: ...
+```
+
+## polyfactory との組み合わせ
+
+ファクトリクラスは `conftest.py` に定義し、fixture として公開すること。
+
+```python
+from polyfactory.factories.pydantic_factory import ModelFactory
+from vanguard.models import RaceInfo
+
+class RaceInfoFactory(ModelFactory):
+    """RaceInfo のテストデータファクトリ."""
+    __model__ = RaceInfo
+
+@pytest.fixture
+def race_info_factory() -> type[RaceInfoFactory]:
+    """RaceInfo ファクトリを返す."""
+    return RaceInfoFactory
+```
+
+テスト側での利用:
+
+```python
+def test_process_race(race_info_factory: type[RaceInfoFactory]) -> None:
+    """レースデータの処理が正常に完了すること."""
+    race = race_info_factory.build(race_id="202501010101")
+    result = process_race(race)
+    assert result.is_success
+```
+
+## pytest-mock との組み合わせ
+
+複数テストで共通のパッチセットアップが必要な場合は、fixture 化すること。
+
+```python
+from unittest.mock import MagicMock
+from pytest_mock import MockerFixture
+
+@pytest.fixture
+def mock_db(mocker: MockerFixture) -> MagicMock:
+    """DB 接続をモック化する共通 fixture."""
+    mock_conn = MagicMock()
+    mocker.patch("vanguard.db.get_connection", return_value=mock_conn)
+    return mock_conn
+```
+
+## 禁止パターン
+
+- **fixture 内での `assert`** — fixture はセットアップに徹すること。検証はテスト関数で行う
+- **fixture 間の暗黙的な依存** — fixture が別の fixture に依存する場合は、引数で明示すること
+- **グローバル変数でのテストデータ共有** — fixture または polyfactory を使うこと
+- **`autouse=True` の乱用** — 本当に全テストで必要な場合のみ使用すること

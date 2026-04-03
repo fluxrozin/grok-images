@@ -1,0 +1,140 @@
+---
+description: エラーハンドリング・例外設計の規約
+globs: src/**/*.py
+alwaysApply: false
+---
+
+# エラーハンドリング規約
+
+## カスタム例外の設計
+
+### 基底例外クラス
+
+`src/vanguard/exceptions.py` にプロジェクト共通の基底例外を定義すること。
+
+```python
+class VanguardError(Exception):
+    """vanguard パッケージの基底例外."""
+
+    def __init__(self, message: str = "") -> None:
+        self.message = message
+        super().__init__(self.message)
+```
+
+### 例外の階層構造
+
+機能ドメインごとにサブクラスを作成し、呼び出し元が適切な粒度で補足できるようにすること。
+
+```python
+# DB 関連
+class DatabaseError(VanguardError):
+    """データベース操作に関するエラー."""
+
+class ConnectionError(DatabaseError):
+    """DB 接続に失敗した場合のエラー."""
+
+class QueryError(DatabaseError):
+    """クエリ実行に失敗した場合のエラー."""
+
+# データ処理関連
+class DataError(VanguardError):
+    """データの取得・変換に関するエラー."""
+
+class ParseError(DataError):
+    """データのパースに失敗した場合のエラー."""
+```
+
+### 命名規則
+
+- 末尾に `Error` を付けること（`XxxError`）
+- 具体的な原因が名前から分かること（`ConnectionError` > `DBError`）
+- `Exception` 末尾は使用しないこと
+
+## try / except のパターン
+
+### 素の `except` は禁止
+
+```python
+# ❌ 禁止: 何でも握り潰す
+try:
+    do_something()
+except:
+    pass
+
+# ❌ 禁止: Exception を握り潰す
+try:
+    do_something()
+except Exception:
+    pass
+
+# ✅ 正しい: 具体的な例外を補足し、ログを残す
+try:
+    do_something()
+except SpecificError as e:
+    logger.error("処理に失敗", error=str(e))
+    raise
+```
+
+### except 節のルール
+
+1. **具体的な例外型を指定**すること — `except Exception` は最外周（エントリーポイント）のみ許可
+2. **structlog でログを出力**すること — 例外を握り潰さず、少なくともログに記録する
+3. **再送出（`raise`）を基本**とすること — 回復不能なエラーは上位に伝播させる
+4. **例外の変換時は `from` を使う**こと — 元の例外をチェーンで保持する
+
+```python
+# ✅ 例外チェーン
+try:
+    result = db.execute(query)
+except psycopg2.OperationalError as e:
+    raise ConnectionError(f"DB 接続エラー: {e}") from e
+```
+
+### 複数例外の補足
+
+```python
+# ✅ タプルで複数指定
+try:
+    data = fetch_and_parse(url)
+except (ConnectionError, ParseError) as e:
+    logger.warning("データ取得に失敗、フォールバックを使用", error=str(e))
+    data = fallback_data()
+```
+
+## structlog との連携
+
+例外のログ出力では、構造化されたコンテキストを付与すること。
+
+```python
+import structlog
+
+logger = structlog.get_logger()
+
+try:
+    process_race(race_id)
+except DataError as e:
+    logger.error(
+        "レースデータの処理に失敗",
+        race_id=race_id,
+        error=str(e),
+        exc_info=True,
+    )
+    raise
+```
+
+### ログレベルの使い分け
+
+| レベル | 用途 |
+| --- | --- |
+| `error` | 回復不能なエラー（処理を中断する場合） |
+| `warning` | 回復可能だが想定外の状態（フォールバック使用時など） |
+| `info` | 正常なフロー上のイベント |
+| `debug` | 開発時のデバッグ情報 |
+
+## 禁止パターン
+
+- **素の `except:`** — 型を必ず指定すること
+- **`except Exception: pass`** — 例外の握り潰し禁止
+- **`print()` によるエラー出力** — structlog を使うこと
+- **`sys.exit()` の乱用** — エントリーポイント以外では例外を送出すること
+- **戻り値でのエラー表現**（`return None` / `return -1`）— 例外を使うこと

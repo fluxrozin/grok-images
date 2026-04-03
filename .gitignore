@@ -1,0 +1,38 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+
+# 機密情報（テンプレートは .env.sample をコミットする）
+.env
+
+# Node.js
+node_modules/
+
+# テスト・カバレッジ
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+
+# リンター・型チェック等のキャッシュ
+.ruff_cache/
+
+# Gradio（ローカル証明書・実行時生成物）
+.gradio/
+
+# MkDocs の既定ビルド出力（`mkdocs build` 使用時）
+site/
+
+# エディタ・ツール（個人環境向け生成物）
+.crossnote/
+
+# OS
+.DS_Store
+Thumbs.db

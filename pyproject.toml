@@ -1,0 +1,83 @@
+[project]
+name = "grok-images"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "fluxrozin", email = "fluxrozin@gmail.com" }
+]
+requires-python = ">=3.14"
+dependencies = [
+    "gradio>=6.8.0",
+    "pydantic-settings>=2.13.1",
+    "requests>=2.32.5",
+    "structlog>=25.5.0",
+]
+
+[build-system]
+requires = ["uv_build>=0.10.7,<0.11.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "deptry>=0.24.0",
+    "dirty-equals>=0.11",
+    "duplifinder>=11.0.1",
+    "httpx>=0.28.1",
+    "ipdb>=0.13.13",
+    "ipython>=9.10.0",
+    "jsonschema>=4.26.0",
+    "mkdocs>=1.6.1",
+    "mkdocs-material>=9.7.3",
+    "mkdocstrings[python]>=1.0.3",
+    "pip-audit>=2.10.0",
+    "polyfactory>=3.3.0",
+    "pre-commit>=4.5.1",
+    "py-spy>=0.4.1",
+    "pydeps>=3.0.2",
+    "pytest>=9.0.2",
+    "pytest-cov>=7.0.0",
+    "pytest-mock>=3.15.1",
+    "pytest-randomly>=4.0.1",
+    "pytest-sugar>=1.1.1",
+    "pytest-timeout>=2.4.0",
+    "pytest-watcher>=0.6.3",
+    "pytest-xdist>=3.8.0",
+    "radon>=6.0.1",
+    "rich>=14.3.3",
+    "ruff>=0.15.4",
+    "taskipy>=1.14.1",
+    "ty>=0.0.19",
+]
+
+[tool.taskipy.tasks]
+lint = "uv run ruff check ."
+"lint:fix" = "uv run ruff check . --fix"
+format = "uv run ruff format ."
+typecheck = "uv run ty check"
+test = "uv run pytest"
+"test:cov" = "uv run pytest --cov=src/grok_images --cov-report=term-missing -n 0"
+"test:watch" = "uv run ptw"
+quality = "uv run task lint && uv run ruff format . --check && uv run task typecheck && uv run task test && uv run task quality:web"
+"web:lint" = "if [ -f frontend/package.json ]; then npm --prefix frontend run lint; else echo 'skip web:lint (frontend/package.json がないため)'; fi"
+"web:format:check" = "if [ -f frontend/package.json ]; then npm --prefix frontend run format:check; else echo 'skip web:format:check (frontend/package.json がないため)'; fi"
+"web:typecheck" = "if [ -f frontend/package.json ]; then npm --prefix frontend run typecheck; else echo 'skip web:typecheck (frontend/package.json がないため)'; fi"
+"docs:lint" = "if [ -f package.json ]; then npm run lint:md; else echo 'skip docs:lint (package.json がないため)'; fi"
+"docs:format:check" = "if [ -f package.json ]; then npm run format:text:check; else echo 'skip docs:format:check (package.json がないため)'; fi"
+"quality:web" = "uv run task web:lint && uv run task web:format:check && uv run task web:typecheck && uv run task docs:lint && uv run task docs:format:check"
+
+[tool.pytest.ini_options]
+addopts = "-n auto --strict-markers --timeout=30 -ra --tb=short"
+testpaths = ["tests"]
+markers = [
+    "integration: 結合テスト",
+    "slow: 低速テスト",
+]
+filterwarnings = ["error"]
+
+[tool.coverage.run]
+source = ["src/grok_images"]
+branch = true
+
+[tool.coverage.report]
+fail_under = 80

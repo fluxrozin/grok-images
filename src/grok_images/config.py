@@ -1,0 +1,45 @@
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """アプリケーション設定."""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+        populate_by_name=True,
+    )
+
+    xai_api_key: str = Field(default="", alias="XAI_API_KEY")
+    xai_base_url: str = Field(default="https://api.x.ai", alias="XAI_BASE_URL")
+    xai_i2i_path: str = Field(default="/v1/images/edits", alias="XAI_I2I_PATH")
+    xai_i2i_timeout_seconds: float = Field(
+        default=120.0, alias="XAI_I2I_TIMEOUT_SECONDS"
+    )
+    xai_i2v_path: str = Field(default="/v1/videos/generations", alias="XAI_I2V_PATH")
+    xai_v2v_path: str = Field(default="/v1/videos/edits", alias="XAI_V2V_PATH")
+    xai_i2v_status_path_template: str = Field(
+        default="/v1/videos/{request_id}",
+        alias="XAI_I2V_STATUS_PATH_TEMPLATE",
+    )
+    xai_i2v_poll_interval_seconds: float = Field(
+        default=2.0, alias="XAI_I2V_POLL_INTERVAL_SECONDS"
+    )
+    xai_i2v_poll_max_attempts: int = Field(
+        default=30, alias="XAI_I2V_POLL_MAX_ATTEMPTS"
+    )
+    xai_i2v_poll_error_retry_limit: int = Field(
+        default=8, alias="XAI_I2V_POLL_ERROR_RETRY_LIMIT"
+    )
+    request_timeout_seconds: float = Field(
+        default=30.0, alias="REQUEST_TIMEOUT_SECONDS"
+    )
+    gradio_server_name: str = Field(default="0.0.0.0", alias="GRADIO_SERVER_NAME")
+    gradio_server_port: int = Field(default=7860, alias="GRADIO_SERVER_PORT")
+    gradio_share: bool = Field(default=False, alias="GRADIO_SHARE")
+    log_level: str = Field(default="INFO", alias="LOG_LEVEL")
+
+
+settings = Settings()

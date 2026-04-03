@@ -1,0 +1,143 @@
+---
+description: 品質サイクル（Lint/Format/Type/Test）ルール
+alwaysApply: true
+---
+
+# 品質サイクル（Lint/Format/Type/Test）ルール
+
+## 重要: ファイル編集時の自動実行
+
+**ファイルを作成・修正した際は、必ず以下の品質サイクルを実行すること。**
+
+1. ファイル編集後、即座に品質サイクルを実行する
+2. エラーや警告があれば修正する
+3. すべてのチェックが通るまで繰り返す
+
+## 目的
+
+- 変更を小さく保ち、早期に問題を検出し、修正コストを最小化すること
+- 「リント・フォーマット・型チェック・テスト」を反復し、品質を継続的に上げること
+
+## 原則
+
+- Python 系コマンドは **`uv run` 経由**で実行すること（依存関係と実行環境を揃えるため）
+- Frontend / Node.js 系コマンドは **`npm --prefix frontend run <script>`** で実行すること
+- ドキュメント系コマンドは **ルートで `npm run <script>`** で実行すること
+- **ファイル編集後は、影響範囲に応じて必ずサイクルを回し切ってから**完了とすること
+- `pyproject.toml` の `[tool.*]` セクションに定義された設定を正本とし、コマンドラインで上書きしないこと
+- **編集したファイルがある場合は、そのファイルに対して品質サイクルを実行すること**
+
+## サイクル（基本の順序）
+
+以下を変更の粒度に応じて短い間隔で反復すること。
+**一括実行: `uv run task quality`**（Python + Frontend + Docs を連続実行）
+
+1. Python Lint / Format / Type / Test
+2. Frontend Lint / Format / Type
+3. Docs Lint / Format チェック
+
+## 推奨コマンド
+
+### Python: Lint（ruff check）
+
+- 全件: `uv run task lint`
+- 自動修正: `uv run task lint:fix`
+- 特定ファイル: `uv run ruff check src/vanguard/example.py`
+
+設定は `pyproject.toml` の `[tool.ruff.lint]` に定義済みである。
+`select` で有効化されたルール群（`F`, `E`, `W`, `I`, `N`, `UP`, `B`, `A`, `SIM`, `T20`, `PT`, `RUF`）に従う。
+
+### Python: Format（ruff format）
+
+- 全件: `uv run task format`（実際にファイルを整形する）
+- 特定ファイル: `uv run ruff format src/vanguard/example.py`
+
+`line-length = 120` が `pyproject.toml` の `[tool.ruff]` で設定済みである。
+
+> **注意**: `uv run task quality` 内のフォーマットチェックは `ruff format --check`（差分検出のみ、ファイル変更なし）である。
+> チェックでフォーマットエラーが検出された場合は、別途 `uv run task format` を実行して整形すること。
+
+### Python: Type check（ty）
+
+- 全件: `uv run task typecheck`
+
+### Python: Test（pytest）
+
+- 原則: **`pytest` 直叩きではなく `uv run task test`** で実行すること
+- 全件: `uv run task test`
+- 速く確認したい場合: `uv run pytest -q`
+- 特定ファイル: `uv run pytest tests/unit/test_api.py`
+- 特定テスト: `uv run pytest -k test_name`
+- マーカー指定: `uv run pytest -m integration`
+- カバレッジ: `uv run task test:cov`
+- 失敗時に詳細: `uv run pytest -vv --maxfail=1 --tb=long`
+- 監視実行（TDD）: `uv run task test:watch`
+
+### Frontend: Lint / Format / Type
+
+- Lint: `uv run task web:lint`（実体: `npm --prefix frontend run lint`）
+- Format チェック: `uv run task web:format:check`（実体: `npm --prefix frontend run format:check`）
+- Type check: `uv run task web:typecheck`（実体: `npm --prefix frontend run typecheck`）
+- Frontend 一括: `uv run task quality:web`
+
+Frontend の標準ツールは以下とする。
+
+- Lint: **ESLint**（`frontend/eslint.config.mjs`）
+- Format: **Prettier** + **prettier-plugin-tailwindcss**（`frontend/prettier.config.mjs`）
+- Type check: **TypeScript (`tsc --noEmit`)**
+
+### Docs / 設定ファイル: Lint / Format
+
+- Markdown Lint: `uv run task docs:lint`（実体: `npm run lint:md`）
+- Text Format チェック: `uv run task docs:format:check`（実体: `npm run format:text:check`）
+
+Docs / 設定ファイルの標準ツールは以下とする。
+
+- Lint: **markdownlint-cli2**（`.markdownlint-cli2.jsonc`）
+- Format: **Prettier**（`.prettierignore` を尊重）
+
+### 追加チェック（定期的に実施）
+
+- 未使用依存の検出: `uv run task deps`（deptry）
+- 重複コード検出: `uv run task duplicates`（duplifinder）
+- 循環的複雑度: `uv run task complexity`（radon）
+- セキュリティ監査: `uv run task audit`（pip-audit）
+
+## 統合タスクの定義
+
+- `uv run task quality`: Python + Frontend + Docs の品質ゲートを一括実行する
+- `uv run task quality:web`: Frontend + Docs の品質ゲートを一括実行する
+
+## pytest の設定（`pyproject.toml` で管理）
+
+以下の設定は `[tool.pytest.ini_options]` に定義済みである。コマンドラインで重複指定しないこと。
+
+- `addopts`: `-n auto`（並列実行）、`--strict-markers`、`--timeout=30`、`-ra`、`--tb=short`
+- `testpaths`: `["tests"]`
+- `markers`: `integration`（結合テスト）、`slow`（低速テスト）
+- `filterwarnings`: `["error"]`（警告をエラーとして扱う）
+
+### マーカーの追加
+
+`--strict-markers` が有効であるため、新しいマーカーを使用する場合は
+`pyproject.toml` の `markers` に登録してから使うこと。
+
+### タイムアウト
+
+デフォルト 30 秒（`--timeout=30`）。長時間テストには
+`@pytest.mark.timeout(60)` 等で個別にオーバーライドすること。
+
+### カバレッジ
+
+`[tool.coverage.run]` / `[tool.coverage.report]` で設定済み。
+
+- `source = ["src/vanguard"]`、`branch = true`
+- `fail_under = 80`（カバレッジ 80% 未満で失敗）
+- カバレッジ実行時は `uv run task test:cov` を使うこと（`-n 0` で並列無効化済み）
+
+## テスト失敗・警告対応の方針（根本療法）
+
+- **対症療法を禁止**: テストだけを黙らせる変更（過剰な skip/xfail、
+  雑な例外握り潰し、過剰なリトライ/待機）で「緑」にしないこと
+- **壊れない修正**: 仕様が変わる修正は、まずテストで仕様を固定し、
+  その後に実装を直すこと

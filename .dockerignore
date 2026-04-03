@@ -1,0 +1,12 @@
+.git
+.cursor
+.crossnote
+.venv
+__pycache__/
+*.pyc
+node_modules/
+tests/
+docs/
+terminals/
+agent-transcripts/
+.env

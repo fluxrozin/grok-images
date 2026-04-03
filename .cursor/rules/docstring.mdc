@@ -1,0 +1,97 @@
+---
+description: docstring の記述規約（Google スタイル・日本語・mkdocstrings 対応）
+globs: "**/*.py"
+alwaysApply: false
+---
+
+# docstring 規約
+
+## スタイル: Google スタイル
+
+mkdocstrings（Python ハンドラ）との互換性を確保するため、**Google スタイル**を採用する。
+
+## 言語
+
+docstring は**日本語**で記述すること。引数名・型名・ライブラリ名は英語のまま使用してよい。
+
+## モジュール docstring
+
+各 `.py` ファイルの先頭にモジュールの概要を記述すること。
+
+```python
+"""レース予測のコアロジック.
+
+過去の競走データと馬の特徴量をもとに、LLM を活用した
+レース結果の予測を行うモジュールである。
+"""
+```
+
+## クラス docstring
+
+```python
+class RacePredictor:
+    """レース予測を実行するクラス.
+
+    過去データの分析結果と LLM の推論を組み合わせ、
+    上位入線馬の予測を行う。
+
+    Attributes:
+        model_name: 使用する LLM モデルの名称.
+        confidence_threshold: 予測の信頼度しきい値.
+    """
+
+    model_name: str
+    confidence_threshold: float
+```
+
+## 関数・メソッド docstring
+
+```python
+def predict_top_horses(
+    race_id: str,
+    past_results: list[RaceResult],
+    *,
+    top_n: int = 3,
+) -> list[Prediction]:
+    """指定レースの上位入線馬を予測する.
+
+    過去の競走結果を分析し、LLM に推論を依頼して
+    上位入線が期待される馬のリストを返す。
+
+    Args:
+        race_id: 対象レースの ID（12 桁）.
+        past_results: 過去の競走結果リスト.
+        top_n: 返却する上位馬の数.
+
+    Returns:
+        予測結果のリスト（信頼度降順）.
+
+    Raises:
+        DataError: 過去データの取得・パースに失敗した場合.
+        PredictionError: LLM の推論に失敗した場合.
+    """
+```
+
+## 記述ルール
+
+### 必須セクション
+
+| 対象 | 必須セクション |
+| --- | --- |
+| モジュール | 概要（1 行サマリー + 詳細） |
+| クラス | 概要 + `Attributes`（公開属性がある場合） |
+| 関数・メソッド | 概要 + `Args` + `Returns`（戻り値がある場合） |
+| 例外を送出する関数 | 上記 + `Raises` |
+
+### 省略してよい場合
+
+- **テストコード**: テスト関数の docstring はテスト内容の簡潔な説明のみでよい（`Args` / `Returns` 不要）
+- **プライベートメソッド**（`_` 始まり）: 処理が自明な場合は概要のみでよい
+- **`__init__`**: クラス docstring で説明済みの場合は省略可
+
+### フォーマット規則
+
+- **1 行サマリー**: 最初の行はピリオド（`.`）で終えること。動詞で始めること
+- **空行**: サマリーと詳細説明の間に空行を入れること
+- **インデント**: セクション内の説明は 4 スペースインデントとすること
+- **型ヒント**: 型は docstring ではなくシグネチャで表現すること（docstring 内に型を書かない）

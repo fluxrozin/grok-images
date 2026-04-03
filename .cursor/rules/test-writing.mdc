@@ -1,0 +1,171 @@
+---
+description: テストコードの記述規約（pytest-mock / dirty-equals / polyfactory / 構造）
+globs: tests/**/*.py
+alwaysApply: false
+---
+
+# テストコードの記述規約
+
+## モック: pytest-mock（`mocker` fixture）を使うこと
+
+`unittest.mock.patch` の直接使用は禁止。`mocker` fixture を使用する。
+
+```python
+# ❌ 禁止: @patch デコレータ
+from unittest.mock import MagicMock, patch
+
+@patch("vanguard.api.get_client")
+def test_health(self, mock_get: MagicMock) -> None:
+    mock_get.return_value = MagicMock()
+    ...
+
+# ✅ 正しい: mocker fixture
+from unittest.mock import MagicMock
+from pytest_mock import MockerFixture
+
+def test_health(self, mocker: MockerFixture) -> None:
+    mocker.patch("vanguard.api.get_client", return_value=MagicMock())
+    ...
+```
+
+### mocker の使い分け
+
+| パターン | 書き方 |
+| --- | --- |
+| 関数パッチ | `mock = mocker.patch("module.func")` |
+| オブジェクト属性 | `mock = mocker.patch.object(obj, "attr")` |
+| 辞書パッチ | `mocker.patch.dict("os.environ", {"KEY": "val"})` |
+| スパイ（実動作を保持） | `spy = mocker.spy(module, "func")` |
+
+### 許可されている unittest.mock の直接使用
+
+- `MagicMock()` のインスタンス化（モックオブジェクトの生成）
+- `AsyncMock()` のインスタンス化（非同期モックの生成）
+
+```python
+# ✅ MagicMock / AsyncMock の直接インスタンス化は OK
+from unittest.mock import AsyncMock, MagicMock
+
+engine = MagicMock()
+page = AsyncMock()
+```
+
+## アサーション: dirty-equals を活用すること
+
+辞書の部分一致や構造検証には `dirty-equals` を使用する。
+
+```python
+from dirty_equals import IsPartialDict, IsStr, IsPositiveInt
+
+# ✅ API レスポンスの構造検証
+assert resp.json() == IsPartialDict(success=True, records_count=2)
+
+# ✅ 出力の型レベル検証
+assert result == IsPartialDict(
+    race_id=IsStr(regex=r"^\d{12}$"),
+    horse_number=IsPositiveInt,
+)
+
+# ✅ 部分一致 + 個別検証の組み合わせ
+data = resp.json()
+assert data == IsPartialDict(success=False)
+assert "見つかりません" in data["error"]
+```
+
+### dirty-equals が不要な場面
+
+単純な値比較には使わない。素の `assert` で十分である。
+
+```python
+# ✅ 単純な値比較はそのまま
+assert result == 5
+assert buf.total_count == 0
+assert mock_upsert.call_count == 1
+```
+
+## テストデータ生成: polyfactory を活用すること
+
+pydantic モデルのテストデータ生成には `polyfactory` を使用する。
+手動でフィクスチャを組み立てるよりも、型安全かつ網羅的なデータ生成が可能である。
+
+```python
+from polyfactory.factories.pydantic_factory import ModelFactory
+from vanguard.models import RaceInfo
+
+class RaceInfoFactory(ModelFactory):
+    """RaceInfo のテストデータファクトリ."""
+    __model__ = RaceInfo
+
+# ✅ ランダムなテストデータを生成
+race = RaceInfoFactory.build()
+
+# ✅ 特定フィールドだけ固定してデータ生成
+race = RaceInfoFactory.build(race_id="202501010101")
+
+# ✅ バッチ生成
+races = RaceInfoFactory.batch(size=10)
+```
+
+## テスト関数の構造
+
+- **型ヒント**: 引数・戻り値に必ず付与する（`-> None`）
+- **docstring**: テスト内容を日本語で簡潔に記述する
+- **`mocker` の位置**: fixture の最後に置く
+- **クラスベース**: 関連テストはクラスでグループ化する
+
+```python
+class TestPrediction:
+    """レース予測のテスト."""
+
+    def test_predict_returns_top3(self, mocker: MockerFixture) -> None:
+        """予測結果が上位3頭を含むこと."""
+        mocker.patch("vanguard.predictor.call_llm", return_value=mock_response)
+        result = predict(race_data)
+        assert len(result.top_horses) == 3
+```
+
+## ヘルパー関数に mocker を渡すパターン
+
+複数テストで共通のパッチセットアップが必要な場合、ヘルパー関数に `mocker` を引数として渡す。
+
+```python
+def _setup_db(mocker: MockerFixture) -> MagicMock:
+    """テスト用 DB 接続セットアップ."""
+    mocker.patch("vanguard.db.get_connection", return_value=MagicMock())
+    return MagicMock()
+```
+
+## 結合テスト（`@pytest.mark.integration`）
+
+外部リソース（PostgreSQL 等）に依存するテストには `@pytest.mark.integration` を付与すること。
+
+```python
+import pytest
+
+@pytest.mark.integration
+class TestRaceRepository:
+    """レースリポジトリの結合テスト."""
+
+    def test_fetch_race_by_id(self, db_connection: Connection) -> None:
+        """指定 ID のレースデータを取得できること."""
+        repo = RaceRepository(db_connection)
+        result = repo.fetch_by_id("202501010101")
+        assert result is not None
+        assert result.race_id == "202501010101"
+```
+
+### 結合テストの原則
+
+- テストファイルは `tests/integration/` に配置すること
+- 実行は `uv run pytest -m integration` で個別に行える
+- 通常の `uv run task test` では結合テストも含めて実行される。CI で分離したい場合は `-m "not integration"` を使うこと
+- 外部リソースが利用できない環境では `pytest.importorskip()` や `skipIf` で適切にスキップすること
+- テスト後のクリーンアップ（データ削除等）を必ず行うこと — fixture の `yield` + teardown を活用する
+
+## pytest の設定との関係
+
+- テスト設定は `pyproject.toml` の `[tool.pytest.ini_options]` で一元管理されている
+- `--strict-markers` が有効 — 新しいマーカーは `pyproject.toml` の `markers` に登録すること
+- `--timeout=30` がデフォルト — 長時間テストは `@pytest.mark.timeout(60)` でオーバーライド
+- `-n auto` で並列実行が有効 — テスト間で状態を共有しない設計にすること
+- `filterwarnings = ["error"]` — テストで発生する警告はエラーとして扱われる

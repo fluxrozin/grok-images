@@ -1,0 +1,63 @@
+---
+description: セキュリティ規約（機密情報・依存パッケージ・入力検証）
+alwaysApply: true
+---
+
+# セキュリティ規約
+
+## 機密情報の管理
+
+### `.env` ファイル
+
+- 機密情報（DB パスワード、API キー等）は **`.env` ファイル**に格納すること
+- `.env` は `.gitignore` に登録済みである — **絶対にコミットしないこと**
+- 設定値のロードには **pydantic `BaseSettings`** を使うこと（環境変数 → `.env` の優先順で読み込まれる）
+
+### コードへの機密情報埋め込み禁止
+
+```python
+# ❌ 禁止: ハードコーディング
+DB_PASSWORD = "my_secret_password"
+API_KEY = "sk-xxxxxxxxxxxx"
+
+# ❌ 禁止: デフォルト値に機密情報
+def connect(password: str = "default_pass") -> Connection: ...
+
+# ✅ 正しい: 環境変数 / BaseSettings から取得
+from vanguard.config import settings
+conn = connect(password=settings.db_password)
+```
+
+### コミット時の確認
+
+以下のファイルはコミット対象に含めないこと。
+
+- `.env`（`.gitignore` に登録済み）
+- `credentials.json` / `*_secret*.json`
+- SSH 鍵（`id_rsa`, `*.pem` 等）
+- その他パスワード・トークンを含むファイル
+
+## SQL インジェクション対策
+
+PostgreSQL へのクエリでは**パラメータバインド**を必ず使用すること。
+
+```python
+# ❌ 禁止: 文字列フォーマットによる SQL 組み立て
+cursor.execute(f"SELECT * FROM races WHERE race_id = '{race_id}'")
+cursor.execute("SELECT * FROM races WHERE race_id = '%s'" % race_id)
+
+# ✅ 正しい: パラメータバインド
+cursor.execute("SELECT * FROM races WHERE race_id = %s", (race_id,))
+```
+
+## 依存パッケージのセキュリティ
+
+- 定期的に `uv run task audit`（pip-audit）を実行し、既知の脆弱性をチェックすること
+- 脆弱性が検出された場合は、速やかにパッケージを更新すること
+- パッケージ追加時は信頼性（メンテナンス状況、ダウンロード数等）を確認すること
+
+## 入力検証
+
+- 外部からの入力（Web UI、ファイル読み込み等）は **pydantic モデル**で検証すること
+- 検証を通過したデータのみを後続処理に渡すこと
+- 検証エラーは適切な例外として上位に伝播させること（`error-handling.mdc` を参照）
