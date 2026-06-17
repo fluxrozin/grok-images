@@ -10,7 +10,8 @@ from grok_images.application.usecases.generate_i2v import GenerateI2VUseCase
 from grok_images.application.usecases.generate_v2v import GenerateV2VUseCase
 from grok_images.config import settings
 from grok_images.infrastructure.clients.grok_client import GrokApiClient
-from grok_images.ui.pages import build_main_page
+from grok_images.infrastructure.prompt_history import FilePromptHistoryStore
+from grok_images.ui.pages import SQUARE_IMAGE_CSS, build_main_page
 
 
 def _configure_structured_logging() -> None:
@@ -41,6 +42,10 @@ def _configure_structured_logging() -> None:
     root_logger.handlers.clear()
     root_logger.setLevel(log_level)
     root_logger.addHandler(handler)
+    # Gradio / httpx が起動時に出す HTTP 詳細ログを INFO では抑える（DEBUG 時はそのまま）
+    if settings.log_level.upper() != "DEBUG":
+        logging.getLogger("httpx").setLevel(logging.WARNING)
+        logging.getLogger("httpcore").setLevel(logging.WARNING)
 
 
 _configure_structured_logging()
@@ -62,10 +67,16 @@ def create_app() -> gr.Blocks:
         poll_max_attempts=settings.xai_i2v_poll_max_attempts,
         poll_error_retry_limit=settings.xai_i2v_poll_error_retry_limit,
     )
+    history_store = FilePromptHistoryStore(
+        path=settings.prompt_history_path,
+        max_entries=settings.prompt_history_max_entries,
+        enabled=settings.prompt_history_enabled,
+    )
     return build_main_page(
         i2i_use_case=i2i_use_case,
         i2v_use_case=i2v_use_case,
         v2v_use_case=v2v_use_case,
+        history_store=history_store,
     )
 
 
@@ -76,6 +87,7 @@ def main() -> None:
         server_name=settings.gradio_server_name,
         server_port=settings.gradio_server_port,
         share=settings.gradio_share,
+        css=SQUARE_IMAGE_CSS,
     )
 
 

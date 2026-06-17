@@ -25,9 +25,14 @@ def test_build_main_page_builds_components_without_real_gradio(
             _ = (fn, inputs, outputs)
 
         def change(
-            self, *, fn: object, inputs: list[object], outputs: list[object]
+            self,
+            *,
+            fn: object,
+            inputs: list[object],
+            outputs: list[object],
+            **kwargs: object,
         ) -> None:
-            _ = (fn, inputs, outputs)
+            _ = (fn, inputs, outputs, kwargs)
 
     class _FakeContainer(_FakeComponent):
         def __enter__(self) -> "_FakeContainer":
@@ -62,6 +67,7 @@ def test_build_main_page_builds_components_without_real_gradio(
     mocker.patch.object(pages.gr, "Gallery", side_effect=_component_factory)
     mocker.patch.object(pages.gr, "DownloadButton", side_effect=_component_factory)
     mocker.patch.object(pages.gr, "Dropdown", side_effect=_component_factory)
+    mocker.patch.object(pages.gr, "Radio", side_effect=_component_factory)
     mocker.patch.object(pages.gr, "Checkbox", side_effect=_component_factory)
     mocker.patch.object(pages.gr, "Video", side_effect=_component_factory)
     mocker.patch.object(pages.gr, "State", side_effect=_component_factory)
@@ -70,6 +76,7 @@ def test_build_main_page_builds_components_without_real_gradio(
         i2i_use_case=MagicMock(),
         i2v_use_case=MagicMock(),
         v2v_use_case=MagicMock(),
+        history_store=MagicMock(),
     )
 
     assert isinstance(page, _FakeContainer)
@@ -106,6 +113,8 @@ def test_create_app_wires_dependencies(mocker: MockerFixture) -> None:
     assert mock_i2v_ctor.call_count == 1
     assert mock_v2v_ctor.call_count == 1
     assert mock_build_page.call_count == 1
+    build_kw = mock_build_page.call_args.kwargs
+    assert "history_store" in build_kw
 
 
 def test_main_launches_app_with_gradio_settings(mocker: MockerFixture) -> None:
@@ -119,3 +128,8 @@ def test_main_launches_app_with_gradio_settings(mocker: MockerFixture) -> None:
     app.main()
 
     assert app_instance.launch.call_count == 1
+    launch_kw = app_instance.launch.call_args.kwargs
+    assert launch_kw["server_name"] == "0.0.0.0"
+    assert launch_kw["server_port"] == 7860
+    assert launch_kw["share"] is False
+    assert launch_kw["css"] == pages.SQUARE_IMAGE_CSS

@@ -8,6 +8,7 @@ from typing import Protocol
 import structlog
 
 from grok_images.domain.models import GenerationRequest, GenerationResult
+from grok_images.structlog_context_types import StructlogContextTokens
 from grok_images.errors import InputValidationError
 
 logger = logging.getLogger(__name__)
@@ -66,8 +67,10 @@ class GenerateI2IUseCase:
         trace_id = current_context.get("trace_id")
         if not isinstance(trace_id, str) or not trace_id:
             trace_id = uuid.uuid4().hex
-        base_tokens = structlog.contextvars.bind_contextvars(mode="i2i", trace_id=trace_id)
-        request_tokens: dict[str, object] | None = None
+        base_tokens = structlog.contextvars.bind_contextvars(
+            mode="i2i", trace_id=trace_id
+        )
+        request_tokens: StructlogContextTokens | None = None
         try:
             logger.info("i2i 生成を開始する")
             result = self._client.generate_image_to_image(request)

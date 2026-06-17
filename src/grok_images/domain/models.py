@@ -45,6 +45,16 @@ class VideoEditRequest:
 
 
 @dataclass(frozen=True)
+class VideoExtendRequest:
+    """v2v 延長リクエスト（入力動画の末尾に生成を追記する）."""
+
+    prompt: str
+    source_video_url: str
+    extension_duration_seconds: int
+    model: str = "grok-imagine-video"
+
+
+@dataclass(frozen=True)
 class VideoGenerationResult:
     """i2v 生成結果."""
 

@@ -19,4 +19,5 @@ RUN uv sync --frozen --no-dev
 
 EXPOSE 7860
 
-CMD ["uv", "run", "python", "-m", "grok_images.app"]
+# uv run は起動時にプロジェクト再解決・dev 依存の取り込みが走るため、ビルド済み venv の Python を直接使う。
+CMD ["/app/.venv/bin/python", "-m", "grok_images.app"]

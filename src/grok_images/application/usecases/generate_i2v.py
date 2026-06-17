@@ -8,6 +8,7 @@ from typing import Protocol
 import structlog
 
 from grok_images.domain.models import VideoGenerationRequest, VideoGenerationResult
+from grok_images.structlog_context_types import StructlogContextTokens
 from grok_images.errors import (
     ApiInputError,
     ApiTemporaryError,
@@ -92,8 +93,8 @@ class GenerateI2VUseCase:
         base_tokens = structlog.contextvars.bind_contextvars(
             mode="i2v", trace_id=trace_id
         )
-        request_tokens: dict[str, object] | None = None
-        job_tokens: dict[str, object] | None = None
+        request_tokens: StructlogContextTokens | None = None
+        job_tokens: StructlogContextTokens | None = None
         try:
             logger.info("i2v 生成を開始する")
             result = self._client.generate_image_to_video(request)

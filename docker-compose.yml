@@ -9,6 +9,11 @@ services:
       TZ: Asia/Tokyo
       GRADIO_SERVER_NAME: ${GRADIO_SERVER_NAME:-0.0.0.0}
       GRADIO_SERVER_PORT: ${GRADIO_SERVER_PORT:-7860}
+      # Gradio テレメトリ（api.gradio.app / Hugging Face への送信）と起動時の冗長ログを抑える
+      GRADIO_ANALYTICS_ENABLED: ${GRADIO_ANALYTICS_ENABLED:-False}
     ports:
       - "7860:7860"
+    volumes:
+      # プロンプト履歴（既定 PROMPT_HISTORY_PATH=data/prompt_history.json）
+      - ./data:/app/data
     restart: unless-stopped

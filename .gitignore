@@ -27,6 +27,9 @@ htmlcov/
 # Gradio（ローカル証明書・実行時生成物）
 .gradio/
 
+# ローカル状態（プロンプト履歴 JSON 等）
+/data/
+
 # MkDocs の既定ビルド出力（`mkdocs build` 使用時）
 site/
 

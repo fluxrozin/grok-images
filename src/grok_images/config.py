@@ -1,3 +1,5 @@
+from pathlib import Path
+
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -20,6 +22,9 @@ class Settings(BaseSettings):
     )
     xai_i2v_path: str = Field(default="/v1/videos/generations", alias="XAI_I2V_PATH")
     xai_v2v_path: str = Field(default="/v1/videos/edits", alias="XAI_V2V_PATH")
+    xai_v2v_extend_path: str = Field(
+        default="/v1/videos/extensions", alias="XAI_V2V_EXTEND_PATH"
+    )
     xai_i2v_status_path_template: str = Field(
         default="/v1/videos/{request_id}",
         alias="XAI_I2V_STATUS_PATH_TEMPLATE",
@@ -44,6 +49,20 @@ class Settings(BaseSettings):
     gradio_server_port: int = Field(default=7860, alias="GRADIO_SERVER_PORT")
     gradio_share: bool = Field(default=False, alias="GRADIO_SHARE")
     log_level: str = Field(default="INFO", alias="LOG_LEVEL")
+    prompt_history_enabled: bool = Field(
+        default=True,
+        alias="PROMPT_HISTORY_ENABLED",
+        description="生成成功時にプロンプト履歴をファイルへ保存するか（i2i / i2v / v2v で別リスト）",
+    )
+    prompt_history_path: Path = Field(
+        default=Path("data/prompt_history.json"),
+        alias="PROMPT_HISTORY_PATH",
+    )
+    prompt_history_max_entries: int = Field(
+        default=200,
+        ge=1,
+        alias="PROMPT_HISTORY_MAX_ENTRIES",
+    )
 
 
 settings = Settings()

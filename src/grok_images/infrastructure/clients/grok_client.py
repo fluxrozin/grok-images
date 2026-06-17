@@ -13,6 +13,7 @@ from grok_images.domain.models import (
     GenerationRequest,
     GenerationResult,
     VideoEditRequest,
+    VideoExtendRequest,
     VideoGenerationRequest,
     VideoGenerationResult,
 )
@@ -148,6 +149,32 @@ class GrokApiClient:
             header_request_id=response.headers.get("x-request-id"),
         )
 
+    def extend_video(self, request: VideoExtendRequest) -> VideoGenerationResult:
+        """v2v 延長を実行する."""
+        if not self._settings.xai_api_key:
+            raise ApiAuthenticationError("XAI_API_KEY が設定されていない")
+
+        url = (
+            f"{self._settings.xai_base_url.rstrip('/')}"
+            f"{self._settings.xai_v2v_extend_path}"
+        )
+        headers = {
+            "Authorization": f"Bearer {self._settings.xai_api_key}",
+            "Content-Type": "application/json",
+        }
+        payload = self._build_v2v_extend_payload(request)
+        response = self._post_json(
+            url=url,
+            headers=headers,
+            payload=payload,
+            timeout=self._settings.request_timeout_seconds,
+        )
+        response_data = self._parse_json(response)
+        return self._build_video_generation_result(
+            response_data=response_data,
+            header_request_id=response.headers.get("x-request-id"),
+        )
+
     def get_video_generation(self, request_id: str) -> VideoGenerationResult:
         """i2v 生成ジョブの状態を取得する."""
         if not self._settings.xai_api_key:
@@ -189,7 +216,11 @@ class GrokApiClient:
             elapsed_ms = int((time.perf_counter() - started_at) * 1000)
             logger.warning(
                 "API POST リクエストがタイムアウトした",
-                extra={"url": url, "timeout_seconds": timeout, "elapsed_ms": elapsed_ms},
+                extra={
+                    "url": url,
+                    "timeout_seconds": timeout,
+                    "elapsed_ms": elapsed_ms,
+                },
             )
             raise ApiTimeoutError("API リクエストがタイムアウトした") from error
         except requests.RequestException as error:
@@ -209,7 +240,11 @@ class GrokApiClient:
         elapsed_ms = int((time.perf_counter() - started_at) * 1000)
         logger.info(
             "API POST リクエストが成功した",
-            extra={"url": url, "status_code": response.status_code, "elapsed_ms": elapsed_ms},
+            extra={
+                "url": url,
+                "status_code": response.status_code,
+                "elapsed_ms": elapsed_ms,
+            },
         )
         return response
 
@@ -231,7 +266,11 @@ class GrokApiClient:
             elapsed_ms = int((time.perf_counter() - started_at) * 1000)
             logger.warning(
                 "API GET リクエストがタイムアウトした",
-                extra={"url": url, "timeout_seconds": timeout, "elapsed_ms": elapsed_ms},
+                extra={
+                    "url": url,
+                    "timeout_seconds": timeout,
+                    "elapsed_ms": elapsed_ms,
+                },
             )
             raise ApiTimeoutError("API リクエストがタイムアウトした") from error
         except requests.RequestException as error:
@@ -251,7 +290,11 @@ class GrokApiClient:
         elapsed_ms = int((time.perf_counter() - started_at) * 1000)
         logger.info(
             "API GET リクエストが成功した",
-            extra={"url": url, "status_code": response.status_code, "elapsed_ms": elapsed_ms},
+            extra={
+                "url": url,
+                "status_code": response.status_code,
+                "elapsed_ms": elapsed_ms,
+            },
         )
         return response
 
@@ -315,9 +358,22 @@ class GrokApiClient:
         }
         return payload
 
+    def _build_v2v_extend_payload(
+        self, request: VideoExtendRequest
+    ) -> dict[str, object]:
+        return {
+            "model": request.model,
+            "prompt": request.prompt,
+            "duration": request.extension_duration_seconds,
+            "video": {"url": request.source_video_url},
+        }
+
     def _raise_for_status(self, response: HttpResponse) -> None:
         if response.status_code in {401, 403}:
-            logger.warning("API 認証エラー応答を受信した", extra={"status_code": response.status_code})
+            logger.warning(
+                "API 認証エラー応答を受信した",
+                extra={"status_code": response.status_code},
+            )
             raise ApiAuthenticationError("認証に失敗した。API キーを確認すること")
         if response.status_code in {400, 422}:
             detail = _extract_error_message(response)

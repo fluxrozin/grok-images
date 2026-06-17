@@ -10,6 +10,7 @@ from grok_images.config import Settings
 from grok_images.domain.models import (
     GenerationRequest,
     VideoEditRequest,
+    VideoExtendRequest,
     VideoGenerationRequest,
 )
 from grok_images.errors import (
@@ -21,6 +22,7 @@ from grok_images.errors import (
 from grok_images.infrastructure.clients.grok_client import (
     GrokApiClient,
     HttpResponse,
+    HttpSession,
     _encode_image_as_data_url,
     _extract_error_message,
     _find_first_string_value,
@@ -53,6 +55,7 @@ class StubSession:
     def __init__(self, response: StubResponse) -> None:
         self.response = response
         self.last_json: dict[str, object] | None = None
+        self.last_post_url: str | None = None
         self.last_get_url: str | None = None
 
     def post(
@@ -63,7 +66,8 @@ class StubSession:
         json: dict[str, object],
         timeout: float,
     ) -> StubResponse:
-        _ = (url, headers, timeout)
+        _ = timeout
+        self.last_post_url = url
         self.last_json = json
         return self.response
 
@@ -89,7 +93,7 @@ def test_generate_image_to_image_returns_generation_result(tmp_path: Path) -> No
         headers={"x-request-id": "req-001"},
     )
     session = StubSession(response=response)
-    settings = Settings(
+    settings = Settings.model_construct(
         xai_api_key="test-key",
         xai_base_url="https://api.example.com",
         xai_i2i_path="/v1/images/edits",
@@ -123,7 +127,7 @@ def test_generate_image_to_image_applies_ui_selectable_options(tmp_path: Path) -
         headers={"x-request-id": "req-001b"},
     )
     session = StubSession(response=response)
-    settings = Settings(
+    settings = Settings.model_construct(
         xai_api_key="test-key",
         xai_base_url="https://api.example.com",
         xai_i2i_path="/v1/images/edits",
@@ -157,7 +161,7 @@ def test_generate_image_to_image_raises_authentication_error(tmp_path: Path) -> 
     image_path.write_bytes(b"dummy-image")
     response = StubResponse(status_code=401, payload={"error": "unauthorized"})
     session = StubSession(response=response)
-    settings = Settings(
+    settings = Settings.model_construct(
         xai_api_key="test-key",
         xai_base_url="https://api.example.com",
         xai_i2i_path="/v1/images/edits",
@@ -176,7 +180,7 @@ def test_generate_image_to_image_raises_input_error(tmp_path: Path) -> None:
     image_path.write_bytes(b"dummy-image")
     response = StubResponse(status_code=400, payload={"error": "invalid prompt"})
     session = StubSession(response=response)
-    settings = Settings(
+    settings = Settings.model_construct(
         xai_api_key="test-key",
         xai_base_url="https://api.example.com",
         xai_i2i_path="/v1/images/edits",
@@ -197,7 +201,7 @@ def test_generate_image_to_video_returns_video_result() -> None:
         headers={"x-request-id": "req-v001"},
     )
     session = StubSession(response=response)
-    settings = Settings(
+    settings = Settings.model_construct(
         xai_api_key="test-key",
         xai_base_url="https://api.example.com",
         xai_v2v_path="/v1/videos/edits",
@@ -230,7 +234,7 @@ def test_generate_image_to_video_accepts_queued_job_response() -> None:
         headers={"x-request-id": "req-v002"},
     )
     session = StubSession(response=response)
-    settings = Settings(
+    settings = Settings.model_construct(
         xai_api_key="test-key",
         xai_base_url="https://api.example.com",
         xai_v2v_path="/v1/videos/edits",
@@ -265,7 +269,7 @@ def test_generate_image_to_video_extracts_nested_response_fields() -> None:
         headers={"x-request-id": "req-v003"},
     )
     session = StubSession(response=response)
-    settings = Settings(
+    settings = Settings.model_construct(
         xai_api_key="test-key",
         xai_base_url="https://api.example.com",
         xai_i2v_path="/v1/videos/generations",
@@ -295,7 +299,7 @@ def test_generate_image_to_video_uses_request_id_as_job_id() -> None:
         headers={},
     )
     session = StubSession(response=response)
-    settings = Settings(
+    settings = Settings.model_construct(
         xai_api_key="test-key",
         xai_base_url="https://api.example.com",
         xai_i2v_path="/v1/videos/generations",
@@ -324,7 +328,7 @@ def test_get_video_generation_builds_status_endpoint() -> None:
         headers={"x-request-id": "req-v-final"},
     )
     session = StubSession(response=response)
-    settings = Settings(
+    settings = Settings.model_construct(
         xai_api_key="test-key",
         xai_base_url="https://api.example.com",
         xai_i2v_status_path_template="/v1/videos/{request_id}",
@@ -346,7 +350,7 @@ def test_methods_raise_authentication_error_when_api_key_missing(
     image_path.write_bytes(b"dummy-image")
     response = StubResponse(status_code=200, payload={"ok": True})
     session = StubSession(response=response)
-    settings = Settings(
+    settings = Settings.model_construct(
         xai_api_key="",
         xai_base_url="https://api.example.com",
         xai_i2i_path="/v1/images/edits",
@@ -375,6 +379,13 @@ def test_methods_raise_authentication_error_when_api_key_missing(
         client.generate_video_to_video(v2v_request)
     with pytest.raises(ApiAuthenticationError):
         client.get_video_generation("job-123")
+    extend_request = VideoExtendRequest(
+        prompt="continue",
+        source_video_url="https://example.com/in.mp4",
+        extension_duration_seconds=5,
+    )
+    with pytest.raises(ApiAuthenticationError):
+        client.extend_video(extend_request)
 
 
 def test_generate_image_to_image_raises_timeout_when_post_timeouts(
@@ -396,8 +407,10 @@ def test_generate_image_to_image_raises_timeout_when_post_timeouts(
 
     image_path = tmp_path / "input.png"
     image_path.write_bytes(b"dummy-image")
-    settings = Settings(xai_api_key="test-key")
-    client = GrokApiClient(settings=settings, session=_TimeoutSession())  # type: ignore[arg-type]
+    settings = Settings.model_construct(xai_api_key="test-key")
+    client = GrokApiClient(
+        settings=settings, session=cast(HttpSession, _TimeoutSession())
+    )
     request = GenerationRequest(prompt="castle", source_image_path=image_path)
 
     with pytest.raises(ApiTimeoutError):
@@ -429,7 +442,7 @@ def test_get_video_generation_raises_temporary_error_when_get_fails() -> None:
             _ = (url, headers, timeout)
             raise requests.RequestException("network")
 
-    settings = Settings(xai_api_key="test-key")
+    settings = Settings.model_construct(xai_api_key="test-key")
     client = GrokApiClient(settings=settings, session=_ErrorSession())
 
     with pytest.raises(ApiTemporaryError):
@@ -449,7 +462,7 @@ def test_generate_image_to_image_maps_http_status_to_domain_errors(
         text="fallback-text",
     )
     session = StubSession(response=response)
-    settings = Settings(xai_api_key="test-key")
+    settings = Settings.model_construct(xai_api_key="test-key")
     client = GrokApiClient(settings=settings, session=session)
     request = GenerationRequest(prompt="castle", source_image_path=image_path)
 
@@ -472,7 +485,7 @@ def test_generate_image_to_image_raises_when_payload_is_not_dict(
     image_path.write_bytes(b"dummy-image")
     response = StubResponse(status_code=200, payload=["invalid"])
     session = StubSession(response=response)
-    settings = Settings(xai_api_key="test-key")
+    settings = Settings.model_construct(xai_api_key="test-key")
     client = GrokApiClient(settings=settings, session=session)
     request = GenerationRequest(prompt="castle", source_image_path=image_path)
 
@@ -488,7 +501,7 @@ def test_generate_image_to_image_raises_when_response_has_no_image_url(
     image_path.write_bytes(b"dummy-image")
     response = StubResponse(status_code=200, payload={"data": []})
     session = StubSession(response=response)
-    settings = Settings(xai_api_key="test-key")
+    settings = Settings.model_construct(xai_api_key="test-key")
     client = GrokApiClient(settings=settings, session=session)
     request = GenerationRequest(prompt="castle", source_image_path=image_path)
 
@@ -503,7 +516,7 @@ def test_generate_image_to_video_raises_when_no_result_fields_exist() -> None:
         payload={"unexpected": {"nested": True}},
     )
     session = StubSession(response=response)
-    settings = Settings(xai_api_key="test-key")
+    settings = Settings.model_construct(xai_api_key="test-key")
     client = GrokApiClient(settings=settings, session=session)
     request = VideoGenerationRequest(
         prompt="move",
@@ -524,7 +537,7 @@ def test_generate_image_to_video_does_not_set_aspect_ratio_in_payload() -> None:
         payload={"id": "job-1", "status": "queued"},
     )
     session = StubSession(response=response)
-    settings = Settings(xai_api_key="test-key")
+    settings = Settings.model_construct(xai_api_key="test-key")
     client = GrokApiClient(settings=settings, session=session)
     request = VideoGenerationRequest(
         prompt="move",
@@ -546,7 +559,7 @@ def test_generate_video_to_video_returns_video_result() -> None:
         headers={"x-request-id": "req-v2v-001"},
     )
     session = StubSession(response=response)
-    settings = Settings(
+    settings = Settings.model_construct(
         xai_api_key="test-key",
         xai_base_url="https://api.example.com",
         xai_i2v_path="/v1/videos/generations",
@@ -578,7 +591,7 @@ def test_generate_video_to_video_accepts_queued_response() -> None:
         headers={"x-request-id": "00-trace-id-01"},
     )
     session = StubSession(response=response)
-    settings = Settings(
+    settings = Settings.model_construct(
         xai_api_key="test-key",
         xai_base_url="https://api.example.com",
         xai_i2v_path="/v1/videos/generations",
@@ -595,6 +608,41 @@ def test_generate_video_to_video_accepts_queued_response() -> None:
     assert result.video_url is None
     assert result.request_id == "job-v2v-001"
     assert result.job_id == "job-v2v-001"
+    assert result.status == "queued"
+
+
+def test_extend_video_posts_extensions_endpoint_and_payload() -> None:
+    """v2v 延長が extensions エンドポイントへ公式形の JSON を送ること."""
+    response = StubResponse(
+        status_code=200,
+        payload={"request_id": "req-ext-001", "status": "queued"},
+        headers={"x-request-id": "hdr-ext-001"},
+    )
+    session = StubSession(response=response)
+    settings = Settings.model_construct(
+        xai_api_key="test-key",
+        xai_base_url="https://api.example.com",
+        xai_v2v_extend_path="/v1/videos/extensions",
+        request_timeout_seconds=1.0,
+    )
+    client = GrokApiClient(settings=settings, session=session)
+    request = VideoExtendRequest(
+        prompt="pan right",
+        source_video_url="https://example.com/source.mp4",
+        extension_duration_seconds=7,
+    )
+
+    result = client.extend_video(request)
+
+    assert session.last_post_url == "https://api.example.com/v1/videos/extensions"
+    assert session.last_json is not None
+    assert session.last_json == {
+        "model": "grok-imagine-video",
+        "prompt": "pan right",
+        "duration": 7,
+        "video": {"url": "https://example.com/source.mp4"},
+    }
+    assert result.request_id == "req-ext-001"
     assert result.status == "queued"
 
 
@@ -674,8 +722,10 @@ def test_generate_image_to_image_raises_temporary_when_post_request_exception(
 
     image_path = tmp_path / "input.png"
     image_path.write_bytes(b"dummy-image")
-    settings = Settings(xai_api_key="test-key")
-    client = GrokApiClient(settings=settings, session=_ErrorSession())  # type: ignore[arg-type]
+    settings = Settings.model_construct(xai_api_key="test-key")
+    client = GrokApiClient(
+        settings=settings, session=cast(HttpSession, _ErrorSession())
+    )
     request = GenerationRequest(prompt="castle", source_image_path=image_path)
 
     with pytest.raises(ApiTemporaryError):
@@ -707,7 +757,7 @@ def test_get_video_generation_raises_timeout_when_get_timeouts() -> None:
             _ = (url, headers, timeout)
             raise requests.Timeout("timeout")
 
-    settings = Settings(xai_api_key="test-key")
+    settings = Settings.model_construct(xai_api_key="test-key")
     client = GrokApiClient(settings=settings, session=_TimeoutSession())
 
     with pytest.raises(ApiTimeoutError):
@@ -726,7 +776,7 @@ def test_extract_image_urls_handles_direct_and_non_dict_items(tmp_path: Path) ->
         },
     )
     session = StubSession(response=response)
-    settings = Settings(xai_api_key="test-key")
+    settings = Settings.model_construct(xai_api_key="test-key")
     client = GrokApiClient(settings=settings, session=session)
     request = GenerationRequest(prompt="castle", source_image_path=image_path)
 

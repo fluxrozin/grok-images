@@ -7,7 +7,10 @@ import gradio as gr
 from grok_images.application.usecases.generate_i2i import GenerateI2IUseCase
 from grok_images.application.usecases.generate_i2v import GenerateI2VUseCase
 from grok_images.application.usecases.generate_v2v import GenerateV2VUseCase
+from grok_images.infrastructure.prompt_history import PromptHistoryStore
 from grok_images.ui.handlers import (
+    apply_prompt_history_selection,
+    remove_prompt_history_entry,
     build_i2i_download_value,
     build_i2v_download_value,
     build_v2v_download_value,
@@ -19,6 +22,7 @@ from grok_images.ui.handlers import (
     load_v2v_source_video_from_v2v_result,
     load_v2v_source_video_from_url,
     prepare_i2i_download_file,
+    update_v2v_extend_duration_visibility,
     prepare_i2v_download_file,
     prepare_v2v_download_file,
     run_i2i_generation,
@@ -54,18 +58,6 @@ SQUARE_IMAGE_CSS = """
 .square-video .video-container {
   width: 100% !important;
   height: 100% !important;
-  object-fit: contain !important;
-}
-
-.fixed-width-video {
-  width: min(44vw, 560px) !important;
-}
-
-.fixed-width-video video,
-.fixed-width-video .wrap,
-.fixed-width-video .video-container {
-  width: 100% !important;
-  height: auto !important;
   object-fit: contain !important;
 }
 
@@ -108,9 +100,6 @@ SQUARE_IMAGE_CSS = """
   .square-video {
     width: min(92vw, 560px) !important;
   }
-  .fixed-width-video {
-    width: min(92vw, 560px) !important;
-  }
   .square-gallery {
     width: min(92vw, 560px) !important;
   }
@@ -122,9 +111,13 @@ def build_main_page(
     i2i_use_case: GenerateI2IUseCase,
     i2v_use_case: GenerateI2VUseCase,
     v2v_use_case: GenerateV2VUseCase,
+    history_store: PromptHistoryStore,
 ) -> gr.Blocks:
     """i2i / i2v 画面を構築する."""
-    with gr.Blocks(title="Grok Imagine", css=SQUARE_IMAGE_CSS) as app:
+    initial_i2i_prompt_history = history_store.list_prompts("i2i")
+    initial_i2v_prompt_history = history_store.list_prompts("i2v")
+    initial_v2v_prompt_history = history_store.list_prompts("v2v")
+    with gr.Blocks(title="Grok Imagine") as app:
         gr.Markdown("# Grok Imagine")
         status = gr.Textbox(label="ジョブ状態", interactive=False)
 
@@ -166,6 +159,15 @@ def build_main_page(
                             value=build_i2i_download_value,
                             inputs=[i2i_download_path_state],
                         )
+                with gr.Row():
+                    i2i_prompt_history = gr.Dropdown(
+                        label="プロンプト履歴（i2i のみ）",
+                        choices=initial_i2i_prompt_history,
+                        allow_custom_value=False,
+                        scale=4,
+                    )
+                    i2i_apply_history_button = gr.Button("履歴を反映")
+                    i2i_delete_history_button = gr.Button("選択を削除")
                 i2i_prompt = gr.Textbox(
                     label="プロンプト", lines=3, placeholder="画像生成指示を入力する"
                 )
@@ -226,6 +228,15 @@ def build_main_page(
                             value=build_i2v_download_value,
                             inputs=[i2v_download_path_state],
                         )
+                with gr.Row():
+                    i2v_prompt_history = gr.Dropdown(
+                        label="プロンプト履歴（i2v のみ）",
+                        choices=initial_i2v_prompt_history,
+                        allow_custom_value=False,
+                        scale=4,
+                    )
+                    i2v_apply_history_button = gr.Button("履歴を反映")
+                    i2v_delete_history_button = gr.Button("選択を削除")
                 i2v_prompt = gr.Textbox(
                     label="動画化プロンプト",
                     lines=3,
@@ -263,7 +274,7 @@ def build_main_page(
                             label="入力動画",
                             sources=["upload"],
                             buttons=[],
-                            elem_classes=["fixed-width-video"],
+                            elem_classes=["square-video"],
                         )
                         v2v_source_video_url = gr.Textbox(
                             label="入力動画 URL",
@@ -275,7 +286,7 @@ def build_main_page(
                             v2v_load_v2v_button = gr.Button("v2v 結果ロード")
                     with gr.Column():
                         v2v_generated_videos = gr.Gallery(
-                            label="編集結果一覧",
+                            label="v2v 結果一覧",
                             columns=2,
                             height="auto",
                             object_fit="contain",
@@ -294,10 +305,33 @@ def build_main_page(
                             value=build_v2v_download_value,
                             inputs=[v2v_download_path_state],
                         )
+                with gr.Row():
+                    v2v_prompt_history = gr.Dropdown(
+                        label="プロンプト履歴（v2v のみ）",
+                        choices=initial_v2v_prompt_history,
+                        allow_custom_value=False,
+                        scale=4,
+                    )
+                    v2v_apply_history_button = gr.Button("履歴を反映")
+                    v2v_delete_history_button = gr.Button("選択を削除")
+                v2v_operation = gr.Radio(
+                    label="モード",
+                    choices=[
+                        ("編集（既存動画をプロンプトで変更）", "edit"),
+                        ("延長（末尾に続きを生成）", "extend"),
+                    ],
+                    value="edit",
+                )
+                v2v_extend_duration_seconds = gr.Dropdown(
+                    label="延長する秒数（入力動画の後に付く長さ、2〜10）",
+                    choices=list(range(2, 11)),
+                    value=5,
+                    visible=False,
+                )
                 v2v_prompt = gr.Textbox(
-                    label="動画編集プロンプト",
+                    label="プロンプト",
                     lines=3,
-                    placeholder="編集指示を入力する",
+                    placeholder="編集内容、または延長で続けたい展開を入力する",
                 )
                 with gr.Row():
                     v2v_model = gr.Dropdown(
@@ -307,10 +341,14 @@ def build_main_page(
                         allow_custom_value=True,
                     )
                 with gr.Row():
-                    v2v_run_button = gr.Button("v2v 編集する", variant="primary")
+                    v2v_run_button = gr.Button("v2v 実行する", variant="primary")
 
         i2i_run_button.click(
-            fn=partial(run_i2i_generation, use_case=i2i_use_case),
+            fn=partial(
+                run_i2i_generation,
+                use_case=i2i_use_case,
+                history_store=history_store,
+            ),
             inputs=[
                 source_image,
                 i2i_prompt,
@@ -324,6 +362,27 @@ def build_main_page(
                 i2i_result_url,
                 i2i_gallery_urls_state,
                 status,
+                i2i_prompt_history,
+                i2v_prompt_history,
+                v2v_prompt_history,
+            ],
+        )
+        i2i_apply_history_button.click(
+            fn=apply_prompt_history_selection,
+            inputs=[i2i_prompt_history],
+            outputs=[i2i_prompt],
+        )
+        i2i_delete_history_button.click(
+            fn=partial(
+                remove_prompt_history_entry,
+                history_store=history_store,
+                tab="i2i",
+            ),
+            inputs=[i2i_prompt_history],
+            outputs=[
+                i2i_prompt_history,
+                i2v_prompt_history,
+                v2v_prompt_history,
             ],
         )
         generated_images.select(
@@ -352,7 +411,11 @@ def build_main_page(
             outputs=[i2v_source_image, status],
         )
         i2v_run_button.click(
-            fn=partial(run_i2v_generation, use_case=i2v_use_case),
+            fn=partial(
+                run_i2v_generation,
+                use_case=i2v_use_case,
+                history_store=history_store,
+            ),
             inputs=[
                 i2v_source_image,
                 i2v_source_image_url,
@@ -371,6 +434,27 @@ def build_main_page(
                 i2v_gallery_items_state,
                 i2v_download_path_state,
                 status,
+                i2i_prompt_history,
+                i2v_prompt_history,
+                v2v_prompt_history,
+            ],
+        )
+        i2v_apply_history_button.click(
+            fn=apply_prompt_history_selection,
+            inputs=[i2v_prompt_history],
+            outputs=[i2v_prompt],
+        )
+        i2v_delete_history_button.click(
+            fn=partial(
+                remove_prompt_history_entry,
+                history_store=history_store,
+                tab="i2v",
+            ),
+            inputs=[i2v_prompt_history],
+            outputs=[
+                i2i_prompt_history,
+                i2v_prompt_history,
+                v2v_prompt_history,
             ],
         )
         i2v_generated_videos.select(
@@ -393,11 +477,24 @@ def build_main_page(
             inputs=[v2v_result_url],
             outputs=[v2v_source_video, status],
         )
+        v2v_operation.change(
+            fn=update_v2v_extend_duration_visibility,
+            inputs=[v2v_operation],
+            outputs=[v2v_extend_duration_seconds],
+            show_progress="hidden",
+            queue=False,
+        )
         v2v_run_button.click(
-            fn=partial(run_v2v_generation, use_case=v2v_use_case),
+            fn=partial(
+                run_v2v_generation,
+                use_case=v2v_use_case,
+                history_store=history_store,
+            ),
             inputs=[
                 v2v_source_video,
                 v2v_source_video_url,
+                v2v_operation,
+                v2v_extend_duration_seconds,
                 v2v_prompt,
                 v2v_model,
                 v2v_result_urls_state,
@@ -409,6 +506,27 @@ def build_main_page(
                 v2v_result_urls_state,
                 v2v_gallery_items_state,
                 status,
+                i2i_prompt_history,
+                i2v_prompt_history,
+                v2v_prompt_history,
+            ],
+        )
+        v2v_apply_history_button.click(
+            fn=apply_prompt_history_selection,
+            inputs=[v2v_prompt_history],
+            outputs=[v2v_prompt],
+        )
+        v2v_delete_history_button.click(
+            fn=partial(
+                remove_prompt_history_entry,
+                history_store=history_store,
+                tab="v2v",
+            ),
+            inputs=[v2v_prompt_history],
+            outputs=[
+                i2i_prompt_history,
+                i2v_prompt_history,
+                v2v_prompt_history,
             ],
         )
         v2v_generated_videos.select(

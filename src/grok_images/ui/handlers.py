@@ -6,7 +6,7 @@ import subprocess
 import tempfile
 import uuid
 from pathlib import Path
-from typing import Callable, ParamSpec, TypeVar
+from typing import Callable, ParamSpec, TypeVar, cast
 from urllib.parse import urlparse
 
 import gradio as gr
@@ -30,13 +30,18 @@ from grok_images.errors import (
     GrokImagesError,
     InputValidationError,
 )
+from grok_images.infrastructure.prompt_history import (
+    PromptHistoryStore,
+    PromptHistoryTab,
+)
+from grok_images.structlog_context_types import StructlogContextTokens
 
 logger = logging.getLogger(__name__)
 P = ParamSpec("P")
 R = TypeVar("R")
 
 
-def _bind_ui_context(*, mode: str, ui_event: str) -> dict[str, object]:
+def _bind_ui_context(*, mode: str, ui_event: str) -> StructlogContextTokens:
     """UI イベント単位のログ文脈を束縛する."""
     current_context = structlog.contextvars.get_contextvars()
     trace_id = current_context.get("trace_id")
@@ -49,7 +54,7 @@ def _bind_ui_context(*, mode: str, ui_event: str) -> dict[str, object]:
     )
 
 
-def _reset_ui_context(tokens: dict[str, object]) -> None:
+def _reset_ui_context(tokens: StructlogContextTokens) -> None:
     """束縛した UI イベント文脈を解除する."""
     structlog.contextvars.reset_contextvars(**tokens)
 
@@ -682,6 +687,59 @@ def _build_gallery_update(items: list[str], *, select_latest: bool) -> gr.Galler
     return gr.Gallery(value=items, selected_index=selected_index)
 
 
+def _history_dropdown_updates(
+    history_store: PromptHistoryStore,
+    tab: PromptHistoryTab,
+    *,
+    prompt_to_record: str | None = None,
+) -> tuple[object, object, object]:
+    """履歴 Dropdown 3 個分の更新値を返す（当該タブのみ更新、無効時・記録なしは skip）."""
+    if not history_store.enabled or prompt_to_record is None:
+        return gr.skip(), gr.skip(), gr.skip()
+    choices = history_store.record_successful_prompt(tab, prompt_to_record)
+    update = gr.update(choices=choices, value=choices[0] if choices else None)
+    if tab == "i2i":
+        return update, gr.skip(), gr.skip()
+    if tab == "i2v":
+        return gr.skip(), update, gr.skip()
+    return gr.skip(), gr.skip(), update
+
+
+def remove_prompt_history_entry(
+    history_store: PromptHistoryStore,
+    tab: PromptHistoryTab,
+    selected: str | None,
+) -> tuple[object, object, object]:
+    """Dropdown で選択した 1 件を当該タブの履歴から削除する."""
+    if not history_store.enabled:
+        return gr.skip(), gr.skip(), gr.skip()
+    normalized = str(selected or "").strip()
+    if not normalized:
+        return gr.skip(), gr.skip(), gr.skip()
+    choices = history_store.remove_prompt(tab, normalized)
+    update = gr.update(choices=choices, value=choices[0] if choices else None)
+    if tab == "i2i":
+        return update, gr.skip(), gr.skip()
+    if tab == "i2v":
+        return gr.skip(), update, gr.skip()
+    return gr.skip(), gr.skip(), update
+
+
+def apply_prompt_history_selection(selected: str | None) -> str | object:
+    """履歴 Dropdown の選択をプロンプト入力へ反映する."""
+    if selected is None or not str(selected).strip():
+        return gr.skip()
+    return str(selected).strip()
+
+
+def update_v2v_extend_duration_visibility(
+    v2v_operation: str | None,
+) -> dict[str, object]:
+    """延長モード選択時のみ延長秒数ドロップダウンを表示する."""
+    op = (v2v_operation or "edit").strip().lower()
+    return cast(dict[str, object], gr.update(visible=op == "extend"))
+
+
 def run_i2i_generation(
     source_image_path: str | None,
     prompt: str,
@@ -690,7 +748,8 @@ def run_i2i_generation(
     resolution: str,
     current_gallery_urls: list[str] | None,
     use_case: GenerateI2IUseCase,
-) -> tuple[gr.Gallery | list[str], str, list[str], str]:
+    history_store: PromptHistoryStore,
+) -> tuple[gr.Gallery | list[str], str, list[str], str, object, object, object]:
     """i2i 実行ハンドラ."""
     tokens = _bind_ui_context(mode="i2i", ui_event="run_generation")
     try:
@@ -717,7 +776,13 @@ def run_i2i_generation(
             status = _format_job_status(
                 mode="i2i", status="failed", message="入力画像を選択すること"
             )
-            return existing_gallery_urls, "", existing_gallery_urls, status
+            return (
+                existing_gallery_urls,
+                "",
+                existing_gallery_urls,
+                status,
+                *_history_dropdown_updates(history_store, "i2i"),
+            )
         try:
             resolved_number_of_images = (
                 int(number_of_images)
@@ -763,6 +828,9 @@ def run_i2i_generation(
                 selected_url,
                 merged_gallery_urls,
                 status,
+                *_history_dropdown_updates(
+                    history_store, "i2i", prompt_to_record=prompt.strip()
+                ),
             )
         except ApiAuthenticationError as error:
             _audit_i2i(
@@ -779,6 +847,7 @@ def run_i2i_generation(
                 _format_job_status(
                     mode="i2i", status="failed", message=f"認証エラー: {error}"
                 ),
+                *_history_dropdown_updates(history_store, "i2i"),
             )
         except ApiInputError as error:
             _audit_i2i(
@@ -795,6 +864,7 @@ def run_i2i_generation(
                 _format_job_status(
                     mode="i2i", status="failed", message=f"入力不備: {error}"
                 ),
+                *_history_dropdown_updates(history_store, "i2i"),
             )
         except InputValidationError as error:
             _audit_i2i(
@@ -811,6 +881,7 @@ def run_i2i_generation(
                 _format_job_status(
                     mode="i2i", status="failed", message=f"入力不備: {error}"
                 ),
+                *_history_dropdown_updates(history_store, "i2i"),
             )
         except ApiTimeoutError as error:
             _audit_i2i(
@@ -827,6 +898,7 @@ def run_i2i_generation(
                 _format_job_status(
                     mode="i2i", status="failed", message=f"タイムアウト: {error}"
                 ),
+                *_history_dropdown_updates(history_store, "i2i"),
             )
         except ApiTemporaryError as error:
             _audit_i2i(
@@ -843,6 +915,7 @@ def run_i2i_generation(
                 _format_job_status(
                     mode="i2i", status="failed", message=f"API 一時障害: {error}"
                 ),
+                *_history_dropdown_updates(history_store, "i2i"),
             )
         except GrokImagesError as error:
             _audit_i2i(
@@ -859,6 +932,7 @@ def run_i2i_generation(
                 _format_job_status(
                     mode="i2i", status="failed", message=f"処理エラー: {error}"
                 ),
+                *_history_dropdown_updates(history_store, "i2i"),
             )
     finally:
         _reset_ui_context(tokens)
@@ -883,10 +957,12 @@ def _resolve_selected_index(event_data: object) -> int | None:
         return None
 
     if isinstance(event_data, dict):
-        return _normalize_index_value(event_data.get("index"))
+        ed = cast(dict[str, object], event_data)
+        return _normalize_index_value(ed.get("index"))
     raw_data = getattr(event_data, "_data", None)
     if isinstance(raw_data, dict):
-        normalized_index = _normalize_index_value(raw_data.get("index"))
+        rd = cast(dict[str, object], raw_data)
+        normalized_index = _normalize_index_value(rd.get("index"))
         if normalized_index is not None:
             return normalized_index
     return _normalize_index_value(getattr(event_data, "index", None))
@@ -920,11 +996,13 @@ def _select_result_url(
     if selected_index is None:
         selected_value: object | None = None
         if isinstance(event_data, dict):
-            selected_value = event_data.get("value")
+            ed = cast(dict[str, object], event_data)
+            selected_value = ed.get("value")
         if selected_value is None:
             raw_data = getattr(event_data, "_data", None)
             if isinstance(raw_data, dict):
-                selected_value = raw_data.get("value")
+                rd = cast(dict[str, object], raw_data)
+                selected_value = rd.get("value")
         if selected_value is None:
             selected_value = getattr(event_data, "value", None)
         if isinstance(selected_value, str) and selected_value in generated_urls:
@@ -968,39 +1046,39 @@ def _select_result_url(
 
 
 def select_i2i_result_url(
-    generated_image_urls: list[str] | None, event_data: gr.EventData
+    generated_image_urls: list[str] | None, evt: gr.SelectData
 ) -> tuple[str, str]:
     """選択した i2i 画像 URL を結果 URL に反映する."""
     tokens = _bind_ui_context(mode="i2i", ui_event="select_result")
     try:
         return _select_result_url(
-            mode="i2i", generated_urls=generated_image_urls, event_data=event_data
+            mode="i2i", generated_urls=generated_image_urls, event_data=evt
         )
     finally:
         _reset_ui_context(tokens)
 
 
 def select_i2v_result_url(
-    generated_video_urls: list[str] | None, event_data: gr.EventData
+    generated_video_urls: list[str] | None, evt: gr.SelectData
 ) -> tuple[str, str]:
     """選択した i2v 動画 URL を結果 URL に反映する."""
     tokens = _bind_ui_context(mode="i2v", ui_event="select_result")
     try:
         return _select_result_url(
-            mode="i2v", generated_urls=generated_video_urls, event_data=event_data
+            mode="i2v", generated_urls=generated_video_urls, event_data=evt
         )
     finally:
         _reset_ui_context(tokens)
 
 
 def select_v2v_result_url(
-    generated_video_urls: list[str] | None, event_data: gr.EventData
+    generated_video_urls: list[str] | None, evt: gr.SelectData
 ) -> tuple[str, str]:
     """選択した v2v 動画 URL を結果 URL に反映する."""
     tokens = _bind_ui_context(mode="v2v", ui_event="select_result")
     try:
         return _select_result_url(
-            mode="v2v", generated_urls=generated_video_urls, event_data=event_data
+            mode="v2v", generated_urls=generated_video_urls, event_data=evt
         )
     finally:
         _reset_ui_context(tokens)
@@ -1030,7 +1108,18 @@ def run_i2v_generation(
     current_result_urls: list[str] | None,
     current_gallery_items: list[str] | None,
     use_case: GenerateI2VUseCase,
-) -> tuple[gr.Gallery | list[str], str, list[str], list[str], str | None, str]:
+    history_store: PromptHistoryStore,
+) -> tuple[
+    gr.Gallery | list[str],
+    str,
+    list[str],
+    list[str],
+    str | None,
+    str,
+    object,
+    object,
+    object,
+]:
     """i2v 実行ハンドラ."""
     existing_result_urls = list(current_result_urls or [])
     existing_gallery_items = list(current_gallery_items or [])
@@ -1107,6 +1196,9 @@ def run_i2v_generation(
                     message="動画生成が完了した",
                     request_id=result.request_id,
                 ),
+                *_history_dropdown_updates(
+                    history_store, "i2v", prompt_to_record=prompt.strip()
+                ),
             )
 
         if status in {"queued", "running", "processing"}:
@@ -1133,6 +1225,7 @@ def run_i2v_generation(
                     message=message,
                     request_id=result.request_id,
                 ),
+                *_history_dropdown_updates(history_store, "i2v"),
             )
 
         if status == "timed_out":
@@ -1156,6 +1249,7 @@ def run_i2v_generation(
                     message="動画生成の待機がタイムアウトした。時間を置いて再試行すること",
                     request_id=result.request_id,
                 ),
+                *_history_dropdown_updates(history_store, "i2v"),
             )
 
         if status == "polling_failed":
@@ -1179,6 +1273,7 @@ def run_i2v_generation(
                     message="動画状態の取得失敗が継続したため中断した。時間を置いて再試行すること",
                     request_id=result.request_id,
                 ),
+                *_history_dropdown_updates(history_store, "i2v"),
             )
 
         if status in {"blocked", "rejected", "moderated"}:
@@ -1202,6 +1297,7 @@ def run_i2v_generation(
                     message="モデレーションにより動画生成が拒否された。内容を調整して再試行すること",
                     request_id=result.request_id,
                 ),
+                *_history_dropdown_updates(history_store, "i2v"),
             )
 
         _audit_i2v(
@@ -1224,6 +1320,7 @@ def run_i2v_generation(
                 message="動画 URL が未返却である",
                 request_id=result.request_id,
             ),
+            *_history_dropdown_updates(history_store, "i2v"),
         )
     except ApiAuthenticationError as error:
         _audit_i2v(
@@ -1242,6 +1339,7 @@ def run_i2v_generation(
             _format_job_status(
                 mode="i2v", status="failed", message=f"認証エラー: {error}"
             ),
+            *_history_dropdown_updates(history_store, "i2v"),
         )
     except ApiInputError as error:
         _audit_i2v(
@@ -1260,6 +1358,7 @@ def run_i2v_generation(
             _format_job_status(
                 mode="i2v", status="failed", message=f"入力不備: {error}"
             ),
+            *_history_dropdown_updates(history_store, "i2v"),
         )
     except InputValidationError as error:
         _audit_i2v(
@@ -1278,6 +1377,7 @@ def run_i2v_generation(
             _format_job_status(
                 mode="i2v", status="failed", message=f"入力不備: {error}"
             ),
+            *_history_dropdown_updates(history_store, "i2v"),
         )
     except ApiTimeoutError as error:
         _audit_i2v(
@@ -1296,6 +1396,7 @@ def run_i2v_generation(
             _format_job_status(
                 mode="i2v", status="failed", message=f"タイムアウト: {error}"
             ),
+            *_history_dropdown_updates(history_store, "i2v"),
         )
     except ApiTemporaryError as error:
         _audit_i2v(
@@ -1314,6 +1415,7 @@ def run_i2v_generation(
             _format_job_status(
                 mode="i2v", status="failed", message=f"API 一時障害: {error}"
             ),
+            *_history_dropdown_updates(history_store, "i2v"),
         )
     except GrokImagesError as error:
         _audit_i2v(
@@ -1332,22 +1434,39 @@ def run_i2v_generation(
             _format_job_status(
                 mode="i2v", status="failed", message=f"処理エラー: {error}"
             ),
+            *_history_dropdown_updates(history_store, "i2v"),
         )
 
 
 @_with_ui_context("v2v", "run_generation")
+def _coerce_v2v_extension_duration_seconds(raw: object) -> int:
+    """Gradio からの延長秒数を整数化する（非表示時は None になり得る）."""
+    if raw is None:
+        return 5
+    try:
+        return int(cast(int | float | str, raw))
+    except TypeError, ValueError:
+        return 5
+
+
 def run_v2v_generation(
     source_video_path: str | None,
     source_video_url: str,
+    v2v_operation: str,
+    extension_duration_seconds: int | float | None,
     prompt: str,
     model: str,
     current_result_urls: list[str] | None,
     current_gallery_items: list[str] | None,
     use_case: GenerateV2VUseCase,
-) -> tuple[gr.Gallery | list[str], str, list[str], list[str], str]:
+    history_store: PromptHistoryStore,
+) -> tuple[
+    gr.Gallery | list[str], str, list[str], list[str], str, object, object, object
+]:
     """v2v 実行ハンドラ."""
     existing_result_urls = list(current_result_urls or [])
     existing_gallery_items = list(current_gallery_items or [])
+    op_key = (v2v_operation or "edit").strip().lower()
     logger.info(
         "v2v ハンドラを開始する",
         extra={
@@ -1355,6 +1474,7 @@ def run_v2v_generation(
             "has_source_video_url": bool(source_video_url.strip()),
             "prompt_length": len(prompt.strip()),
             "model": model,
+            "v2v_operation": op_key,
             "current_result_count": len(existing_result_urls),
         },
     )
@@ -1368,8 +1488,25 @@ def run_v2v_generation(
             source_video_url=resolved_source,
             prompt=prompt,
             model=model,
+            operation=op_key,
+            extension_duration_seconds=_coerce_v2v_extension_duration_seconds(
+                extension_duration_seconds
+            ),
         )
         status = (result.status or ("queued" if result.job_id else "succeeded")).lower()
+        is_extend = op_key == "extend"
+        success_audit_message = "v2v 延長成功" if is_extend else "v2v 編集成功"
+        complete_status_message = (
+            "動画延長が完了した" if is_extend else "動画編集が完了した"
+        )
+        queued_status_message = (
+            "動画延長ジョブを受け付けた" if is_extend else "動画編集ジョブを受け付けた"
+        )
+        timeout_wait_message = (
+            "動画延長の待機がタイムアウトした。時間を置いて再試行すること"
+            if is_extend
+            else "動画編集の待機がタイムアウトした。時間を置いて再試行すること"
+        )
         if result.video_url:
             _audit_v2v(
                 pre_moderation_decision=pre_decision,
@@ -1377,7 +1514,7 @@ def run_v2v_generation(
                 status="succeeded",
                 request_id=result.request_id,
                 job_id=result.job_id,
-                message="v2v 編集成功",
+                message=success_audit_message,
             )
             merged_result_urls = [*existing_result_urls, result.video_url]
             gallery_item = _build_video_gallery_item(
@@ -1401,13 +1538,16 @@ def run_v2v_generation(
                 _format_job_status(
                     mode="v2v",
                     status="succeeded",
-                    message="動画編集が完了した",
+                    message=complete_status_message,
                     request_id=result.request_id,
+                ),
+                *_history_dropdown_updates(
+                    history_store, "v2v", prompt_to_record=prompt.strip()
                 ),
             )
 
         if status in {"queued", "running", "processing"}:
-            message = "動画編集ジョブを受け付けた"
+            message = queued_status_message
             if result.job_id:
                 message = f"{message} (job_id={result.job_id})"
             _audit_v2v(
@@ -1429,6 +1569,7 @@ def run_v2v_generation(
                     message=message,
                     request_id=result.request_id,
                 ),
+                *_history_dropdown_updates(history_store, "v2v"),
             )
 
         if status == "timed_out":
@@ -1448,9 +1589,10 @@ def run_v2v_generation(
                 _format_job_status(
                     mode="v2v",
                     status="failed",
-                    message="動画編集の待機がタイムアウトした。時間を置いて再試行すること",
+                    message=timeout_wait_message,
                     request_id=result.request_id,
                 ),
+                *_history_dropdown_updates(history_store, "v2v"),
             )
 
         if status == "polling_failed":
@@ -1490,6 +1632,7 @@ def run_v2v_generation(
                     ),
                     request_id=result.request_id,
                 ),
+                *_history_dropdown_updates(history_store, "v2v"),
             )
 
         _audit_v2v(
@@ -1511,6 +1654,7 @@ def run_v2v_generation(
                 message="動画 URL が未返却である",
                 request_id=result.request_id,
             ),
+            *_history_dropdown_updates(history_store, "v2v"),
         )
     except ApiAuthenticationError as error:
         _audit_v2v(
@@ -1528,6 +1672,7 @@ def run_v2v_generation(
             _format_job_status(
                 mode="v2v", status="failed", message=f"認証エラー: {error}"
             ),
+            *_history_dropdown_updates(history_store, "v2v"),
         )
     except ApiInputError as error:
         _audit_v2v(
@@ -1545,6 +1690,7 @@ def run_v2v_generation(
             _format_job_status(
                 mode="v2v", status="failed", message=f"入力不備: {error}"
             ),
+            *_history_dropdown_updates(history_store, "v2v"),
         )
     except InputValidationError as error:
         _audit_v2v(
@@ -1562,6 +1708,7 @@ def run_v2v_generation(
             _format_job_status(
                 mode="v2v", status="failed", message=f"入力不備: {error}"
             ),
+            *_history_dropdown_updates(history_store, "v2v"),
         )
     except ApiTimeoutError as error:
         _audit_v2v(
@@ -1579,6 +1726,7 @@ def run_v2v_generation(
             _format_job_status(
                 mode="v2v", status="failed", message=f"タイムアウト: {error}"
             ),
+            *_history_dropdown_updates(history_store, "v2v"),
         )
     except ApiTemporaryError as error:
         _audit_v2v(
@@ -1596,6 +1744,7 @@ def run_v2v_generation(
             _format_job_status(
                 mode="v2v", status="failed", message=f"API 一時障害: {error}"
             ),
+            *_history_dropdown_updates(history_store, "v2v"),
         )
     except GrokImagesError as error:
         _audit_v2v(
@@ -1613,4 +1762,5 @@ def run_v2v_generation(
             _format_job_status(
                 mode="v2v", status="failed", message=f"処理エラー: {error}"
             ),
+            *_history_dropdown_updates(history_store, "v2v"),
         )

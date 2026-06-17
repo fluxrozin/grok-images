@@ -1,5 +1,4 @@
 from pathlib import Path
-from typing import cast
 from unittest.mock import MagicMock
 
 import gradio as gr
@@ -23,7 +22,9 @@ from grok_images.ui.handlers import (
     _download_image_to_temp_file,
     _infer_suffix_from_url_or_type,
     _resolve_audit_event,
+    _select_result_url,
     apply_i2i_result_to_i2v_source,
+    apply_prompt_history_selection,
     build_i2i_download_value,
     build_i2v_download_value,
     build_v2v_download_value,
@@ -44,7 +45,26 @@ from grok_images.ui.handlers import (
     run_i2v_generation,
     run_v2v_generation,
     select_i2i_result_url,
+    _coerce_v2v_extension_duration_seconds,
+    update_v2v_extend_duration_visibility,
 )
+
+
+def _history_store_disabled() -> MagicMock:
+    """履歴無効相当（Dropdown 更新は skip）."""
+    store = MagicMock()
+    store.enabled = False
+    return store
+
+
+def _gallery_select_evt(
+    *,
+    index: object | None = None,
+    value: object | None = None,
+    selected: bool = True,
+) -> gr.SelectData:
+    """テスト用の Gallery 選択イベント."""
+    return gr.SelectData(None, {"index": index, "value": value, "selected": selected})
 
 
 def test_infer_suffix_detects_mp4_from_url() -> None:
@@ -272,18 +292,12 @@ def test_build_download_value_returns_input_as_is() -> None:
 def test_select_i2i_result_url_handles_edge_cases() -> None:
     """選択 URL 反映で入力不正時に失敗状態を返すこと."""
 
-    class _Event:
-        def __init__(self, index: object) -> None:
-            self.index = index
-
-    empty_url, empty_status = select_i2i_result_url(
-        None, cast(gr.SelectData, _Event(0))
-    )
+    empty_url, empty_status = select_i2i_result_url(None, _gallery_select_evt(index=0))
     invalid_url, invalid_status = select_i2i_result_url(
-        ["https://example.com/a.png"], cast(gr.SelectData, _Event("0"))
+        ["https://example.com/a.png"], _gallery_select_evt(index="0")
     )
     range_url, range_status = select_i2i_result_url(
-        ["https://example.com/a.png"], cast(gr.SelectData, _Event(2))
+        ["https://example.com/a.png"], _gallery_select_evt(index=2)
     )
     assert empty_url == ""
     assert invalid_url == "https://example.com/a.png"
@@ -296,13 +310,9 @@ def test_select_i2i_result_url_handles_edge_cases() -> None:
 def test_select_i2i_result_url_returns_selected_url() -> None:
     """選択 URL 反映でインデックスに対応する URL を返すこと."""
 
-    class _Event:
-        def __init__(self, index: int) -> None:
-            self.index = index
-
     selected_url, status = select_i2i_result_url(
         ["https://example.com/a.png", "https://example.com/b.png"],
-        cast(gr.SelectData, _Event(1)),
+        _gallery_select_evt(index=1),
     )
     assert selected_url == "https://example.com/b.png"
     assert "[succeeded]" in status
@@ -312,7 +322,7 @@ def test_select_i2i_result_url_supports_dict_event_without_value() -> None:
     """value を持たない辞書イベントデータでも選択 URL を返せること."""
     selected_url, status = select_i2i_result_url(
         ["https://example.com/a.png", "https://example.com/b.png"],
-        {"index": 1},
+        _gallery_select_evt(index=1, value=None),
     )
     assert selected_url == "https://example.com/b.png"
     assert "[succeeded]" in status
@@ -322,7 +332,7 @@ def test_select_i2i_result_url_fails_when_dict_event_lacks_valid_index() -> None
     """辞書イベントデータに有効 index がない場合は最新 URL を維持すること."""
     selected_url, status = select_i2i_result_url(
         ["https://example.com/a.png"],
-        {"selected": True},
+        _gallery_select_evt(index=None, value=None),
     )
     assert selected_url == "https://example.com/a.png"
     assert "[succeeded]" in status
@@ -330,9 +340,13 @@ def test_select_i2i_result_url_fails_when_dict_event_lacks_valid_index() -> None
 
 def test_select_i2i_result_url_keeps_latest_when_event_data_is_none() -> None:
     """イベント情報が無い場合は最新 URL を維持すること."""
-    selected_url, status = select_i2i_result_url(
-        ["https://example.com/a.png", "https://example.com/b.png"],
-        None,
+    selected_url, status = _select_result_url(
+        mode="i2i",
+        generated_urls=[
+            "https://example.com/a.png",
+            "https://example.com/b.png",
+        ],
+        event_data=None,
     )
     assert selected_url == "https://example.com/b.png"
     assert "[succeeded]" in status
@@ -346,7 +360,7 @@ def test_select_i2i_result_url_supports_tuple_index_event_data() -> None:
             "https://example.com/b.png",
             "https://example.com/c.png",
         ],
-        {"index": (1, 0)},
+        _gallery_select_evt(index=(1, 0), value=None),
     )
     assert selected_url == "https://example.com/c.png"
     assert "[succeeded]" in status
@@ -356,10 +370,47 @@ def test_select_i2i_result_url_falls_back_to_value_when_index_missing() -> None:
     """index が無い選択イベントでも value から URL を復元できること."""
     selected_url, status = select_i2i_result_url(
         ["https://example.com/a.png", "https://example.com/b.png"],
-        {"value": "https://example.com/a.png"},
+        _gallery_select_evt(index=None, value="https://example.com/a.png"),
     )
     assert selected_url == "https://example.com/a.png"
     assert "[succeeded]" in status
+
+
+def test_apply_prompt_history_selection_skips_when_empty() -> None:
+    """履歴未選択時は Textbox を更新しないこと."""
+    assert apply_prompt_history_selection(None) == gr.skip()
+    assert apply_prompt_history_selection("") == gr.skip()
+    assert apply_prompt_history_selection("   ") == gr.skip()
+
+
+def test_apply_prompt_history_selection_returns_stripped_text() -> None:
+    """選択値の前後空白を除去して返すこと."""
+    assert apply_prompt_history_selection("  abc  ") == "abc"
+
+
+def test_run_i2i_generation_records_prompt_when_history_enabled() -> None:
+    """i2i 成功時に履歴ストアへプロンプトを記録すること."""
+    mock_use_case = MagicMock()
+    mock_use_case.run.return_value = GenerationResult(
+        image_url="https://example.com/x.png",
+        image_urls=["https://example.com/x.png"],
+        request_id="req-hist",
+        raw_response={"ok": True},
+    )
+    store = MagicMock()
+    store.enabled = True
+    store.record_successful_prompt.return_value = ["trimmed"]
+    run_i2i_generation(
+        "/tmp/input.png",
+        "  trimmed  ",
+        "grok-imagine-image",
+        1,
+        "既定",
+        [],
+        mock_use_case,
+        store,
+    )
+    store.record_successful_prompt.assert_called_once_with("i2i", "trimmed")
 
 
 def test_apply_i2i_result_to_i2v_source_handles_empty_and_success() -> None:
@@ -395,6 +446,7 @@ def test_run_i2i_generation_maps_exceptions_to_failed_status() -> None:
             "既定",
             [],
             mock_use_case,
+            _history_store_disabled(),
         )
         assert result[0] == []
         assert result[1] == ""
@@ -425,6 +477,7 @@ def test_run_i2v_generation_maps_exceptions_to_failed_status() -> None:
             [],
             [],
             mock_use_case,
+            _history_store_disabled(),
         )
         assert result[0] == []
         assert result[1] == ""
@@ -488,6 +541,7 @@ def test_run_i2v_generation_maps_status_branches() -> None:
             [],
             [],
             mock_use_case,
+            _history_store_disabled(),
         )
         assert result[0] == []
         assert result[1] == ""
@@ -505,6 +559,7 @@ def test_run_i2v_generation_maps_status_branches() -> None:
         [],
         [],
         blocked_use_case,
+        _history_store_disabled(),
     )
     assert "[failed]" in blocked_result_view[5]
     assert "モデレーションにより動画生成が拒否された" in blocked_result_view[5]
@@ -520,6 +575,7 @@ def test_run_i2i_generation_returns_failed_when_source_image_missing() -> None:
         "既定",
         [],
         MagicMock(),
+        _history_store_disabled(),
     )
     assert result[0] == []
     assert "[failed]" in result[3]
@@ -543,6 +599,7 @@ def test_run_i2i_generation_appends_new_images_to_existing_gallery() -> None:
         "既定",
         ["https://example.com/old.png"],
         mock_use_case,
+        _history_store_disabled(),
     )
 
     gallery_update = result[0]
@@ -574,7 +631,10 @@ def test_run_i2v_generation_appends_new_videos_to_existing_gallery(
     )
     mocker.patch(
         "grok_images.ui.handlers.prepare_i2v_download_file",
-        return_value=("/tmp/new_download.mp4", "[succeeded] mode=i2v download prepared"),
+        return_value=(
+            "/tmp/new_download.mp4",
+            "[succeeded] mode=i2v download prepared",
+        ),
     )
 
     result = run_i2v_generation(
@@ -588,6 +648,7 @@ def test_run_i2v_generation_appends_new_videos_to_existing_gallery(
         ["https://example.com/old.mp4"],
         ["/tmp/old_gallery.mp4"],
         mock_use_case,
+        _history_store_disabled(),
     )
 
     gallery_update = result[0]
@@ -626,6 +687,7 @@ def test_run_i2v_generation_uses_local_image_when_source_path_given(
         [],
         [],
         mock_use_case,
+        _history_store_disabled(),
     )
 
     assert result[0] == []
@@ -866,6 +928,21 @@ def test_build_v2v_download_value_returns_input_as_is() -> None:
     assert build_v2v_download_value("/tmp/c.mp4") == "/tmp/c.mp4"
 
 
+def test_update_v2v_extend_duration_visibility_matches_mode() -> None:
+    """延長モード時のみ延長秒数 UI を表示する更新値とすること."""
+    assert update_v2v_extend_duration_visibility("edit")["visible"] is False
+    assert update_v2v_extend_duration_visibility("extend")["visible"] is True
+    assert update_v2v_extend_duration_visibility(None)["visible"] is False
+
+
+def test_coerce_v2v_extension_duration_seconds_accepts_none_and_invalid() -> None:
+    """延長秒数が欠損・不正でも既定 5 に落とすこと."""
+    assert _coerce_v2v_extension_duration_seconds(None) == 5
+    assert _coerce_v2v_extension_duration_seconds(8) == 8
+    assert _coerce_v2v_extension_duration_seconds("6") == 6
+    assert _coerce_v2v_extension_duration_seconds("bad") == 5
+
+
 def test_run_v2v_generation_maps_status_branches() -> None:
     """v2v 実行で各ステータス分岐を返せること."""
     queued_result = VideoGenerationResult(
@@ -907,11 +984,14 @@ def test_run_v2v_generation_maps_status_branches() -> None:
         result = run_v2v_generation(
             None,
             "https://example.com/input.mp4",
+            "edit",
+            5,
             "prompt",
             "grok-imagine-video",
             [],
             [],
             mock_use_case,
+            _history_store_disabled(),
         )
         assert result[0] == []
         assert result[1] == ""
@@ -931,11 +1011,14 @@ def test_run_v2v_generation_includes_polling_failed_error_detail() -> None:
     result = run_v2v_generation(
         None,
         "https://example.com/input.mp4",
+        "edit",
+        5,
         "prompt",
         "grok-imagine-video",
         [],
         [],
         mock_use_case,
+        _history_store_disabled(),
     )
 
     assert result[0] == []
@@ -967,11 +1050,14 @@ def test_run_v2v_generation_uses_local_video_when_source_path_given(
     result = run_v2v_generation(
         "/tmp/local.mp4",
         "https://example.com/ignored.mp4",
+        "edit",
+        5,
         "prompt",
         "grok-imagine-video",
         [],
         [],
         mock_use_case,
+        _history_store_disabled(),
     )
 
     assert result[0] == []
@@ -993,11 +1079,14 @@ def test_run_v2v_generation_fails_when_mp4_conversion_fails(
     result = run_v2v_generation(
         "/tmp/local.mov",
         "",
+        "edit",
+        5,
         "prompt",
         "grok-imagine-video",
         [],
         [],
         mock_use_case,
+        _history_store_disabled(),
     )
 
     assert result[0] == []
@@ -1027,11 +1116,14 @@ def test_run_v2v_generation_appends_new_videos_to_existing_gallery(
     result = run_v2v_generation(
         None,
         "https://example.com/input.mp4",
+        "edit",
+        5,
         "prompt",
         "grok-imagine-video",
         ["https://example.com/old-v2v.mp4"],
         ["/tmp/old_v2v_gallery.mp4"],
         mock_use_case,
+        _history_store_disabled(),
     )
 
     gallery_update = result[0]
@@ -1042,6 +1134,39 @@ def test_run_v2v_generation_appends_new_videos_to_existing_gallery(
         "https://example.com/new-v2v.mp4",
     ]
     assert result[1] == "https://example.com/new-v2v.mp4"
+
+
+def test_run_v2v_generation_extend_mode_reports_extend_completion(
+    mocker: MockerFixture,
+) -> None:
+    """延長モード成功時に延長完了のステータス文言とする."""
+    mock_use_case = MagicMock()
+    mock_use_case.run.return_value = VideoGenerationResult(
+        video_url="https://example.com/out.mp4",
+        request_id="req-ext-ui",
+        job_id=None,
+        status="succeeded",
+        raw_response={},
+    )
+    mocker.patch(
+        "grok_images.ui.handlers._build_video_gallery_item",
+        return_value="/tmp/ext_gallery.mp4",
+    )
+    result = run_v2v_generation(
+        None,
+        "https://example.com/in.mp4",
+        "extend",
+        4,
+        "続き",
+        "grok-imagine-video",
+        [],
+        [],
+        mock_use_case,
+        _history_store_disabled(),
+    )
+    assert "動画延長が完了した" in result[4]
+    assert mock_use_case.run.call_args.kwargs["operation"] == "extend"
+    assert mock_use_case.run.call_args.kwargs["extension_duration_seconds"] == 4
 
 
 def test_build_video_data_url_uses_expected_content_type(tmp_path: Path) -> None:

@@ -6,7 +6,7 @@ import pytest
 from pytest_mock import MockerFixture
 
 from grok_images.application.usecases.generate_v2v import GenerateV2VUseCase
-from grok_images.domain.models import VideoGenerationResult
+from grok_images.domain.models import VideoExtendRequest, VideoGenerationResult
 from grok_images.errors import (
     ApiTemporaryError,
     InputValidationError,
@@ -203,3 +203,71 @@ def test_run_falls_back_poll_target_id_when_first_id_fails(
         call.args[0] for call in mock_client.get_video_generation.call_args_list
     ]
     assert poll_ids == ["trace-request-id", "job-v2v-300"]
+
+
+def test_run_calls_extend_video_when_operation_extend(mocker: MockerFixture) -> None:
+    """延長モードで extend_video が呼ばれること."""
+    expected = VideoGenerationResult(
+        video_url="https://example.com/extended.mp4",
+        request_id="req-ext",
+        job_id=None,
+        status="done",
+        raw_response={"ok": True},
+    )
+    mock_client = MagicMock()
+    mocker.patch.object(mock_client, "extend_video", return_value=expected)
+    use_case = GenerateV2VUseCase(client=mock_client)
+
+    result = use_case.run(
+        source_video_url="https://example.com/in.mp4",
+        prompt="continue scene",
+        operation="extend",
+        extension_duration_seconds=6,
+    )
+
+    assert result == expected
+    assert mock_client.extend_video.call_count == 1
+    assert mock_client.generate_video_to_video.call_count == 0
+    extend_arg = mock_client.extend_video.call_args[0][0]
+    assert isinstance(extend_arg, VideoExtendRequest)
+    assert extend_arg.extension_duration_seconds == 6
+    assert extend_arg.prompt == "continue scene"
+
+
+def test_run_raises_when_extend_duration_out_of_range() -> None:
+    """延長モードで秒数が API 範囲外のとき入力検証エラーとすること."""
+    mock_client = MagicMock()
+    use_case = GenerateV2VUseCase(client=mock_client)
+
+    with pytest.raises(InputValidationError):
+        use_case.run(
+            source_video_url="https://example.com/in.mp4",
+            prompt="x",
+            operation="extend",
+            extension_duration_seconds=1,
+        )
+
+    with pytest.raises(InputValidationError):
+        use_case.run(
+            source_video_url="https://example.com/in.mp4",
+            prompt="x",
+            operation="extend",
+            extension_duration_seconds=11,
+        )
+
+    assert mock_client.extend_video.call_count == 0
+
+
+def test_run_rejects_unknown_operation() -> None:
+    """不明なモード文字列は入力検証エラーとすること."""
+    mock_client = MagicMock()
+    use_case = GenerateV2VUseCase(client=mock_client)
+
+    with pytest.raises(InputValidationError):
+        use_case.run(
+            source_video_url="https://example.com/in.mp4",
+            prompt="x",
+            operation="merge",
+        )
+
+    assert mock_client.generate_video_to_video.call_count == 0
